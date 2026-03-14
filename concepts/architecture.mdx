@@ -1,0 +1,265 @@
+---
+title: Architecture
+description: Understanding the modular structure of SECURE-BRANCH-lac
+icon: 'cube'
+---
+
+SECURE-BRANCH-lac is a Python-based Infrastructure as Code (IaC) tool designed to configure Cisco IOSvL2 switches at scale. The architecture follows a clean separation of concerns with three main layers.
+
+## Directory Structure
+
+```text
+SECURE-BRANCH-lac/
+│
+├── app.py                   # Entry point + main orchestrator (SwitchConfiguratorV2)
+├── constants.py             # Global constants (colors, version, UPLINK_IFACE, DSCP_PRESETS)
+│
+├── core/                    # Business logic — no Tkinter dependencies
+│   ├── command_builder.py   # Generates IOS commands (DHCP, VLANs, ACLs, OSPF, QoS, Security, GRE/IPsec)
+│   └── connector.py         # SSH connection, L2/L3 detection, command execution
+│
+└── ui/                      # Tkinter GUI components
+    ├── widgets.py            # Styled widget factory (buttons, entries, labels)
+    ├── tabs_sw_dhcp.py       # Tabs ① Branches and ② DHCP
+    ├── tab_vlan.py           # Tab ③ VLANs and Ports
+    ├── tab_routing.py        # Tab ④ Routing (static routes + OSPF)
+    ├── tab_qos.py            # Tab ⑤ QoS MQC (class-map, policy-map, service-policy)
+    ├── tab_exec_backup.py    # Tabs ⑥ Execution and ⑦ Backup (local + AWS S3)
+    └── tab_security_gre.py   # Tabs ⑧ Security and ⑨ GRE over IPsec
+```
+
+## Core Layer: Business Logic
+
+The `core/` module contains all networking logic and is completely independent of the UI framework. This design enables:
+
+- **Testability**: Command generation can be tested without GUI
+- **Portability**: Core logic can be reused in CLI tools or web interfaces
+- **Maintainability**: Networking code changes don't affect UI code
+
+### command_builder.py
+
+Generates Cisco IOS commands from configuration data. Key functions:
+
+<CodeGroup>
+```python command_builder.py:73-103
+def build_commands(
+    is_l3: bool,
+    chk_intervlan: bool,
+    dhcp_pools: list,
+    vlans_data: list,
+    static_routes: list,
+    chk_ospf: bool,
+    ospf_pid: str,
+    ospf_networks: list,
+    qos_classes: list,
+    pol_entries: list,
+    pol_name: str,
+    service_policies: list,
+    enable_pw: str          = "",
+    login_attempts: str     = "",
+    login_window: str       = "",
+    login_block_for: str    = "",
+    banner_text: str        = "",
+    gre_tunnels: list       = None,
+    log_fn=None,
+) -> list:
+    """
+    Generates complete IOS command list in global config mode.
+    
+    Returns commands ordered for safe execution:
+    1. ip routing (L3 only)
+    2. DHCP pools (L3 only)
+    3. VLANs and port assignments
+    4. ACLs and SVIs
+    5. Static routes and OSPF
+    6. QoS (class-maps, policy-maps, service-policies)
+    7. Security (enable secret, login block-for, banner MOTD)
+    8. GRE over IPsec tunnels
+    """
+```
+
+```python command_builder.py:289-310
+def build_cleanup_commands(nc, static_routes: list, ospf_networks: list, log_fn=None) -> list:
+    """
+    Reads running-config and generates 'no ...' commands to clean up
+    only what this app previously configured.
+    
+    Protected from deletion:
+    - SSH, users, VTY, crypto keys (remote access)
+    - Uplink interface (UPLINK_IFACE)
+    - Static routes and OSPF networks NOT configured by this app
+    - VLAN 1 (native, never deleted)
+    """
+```
+</CodeGroup>
+
+<Info>
+Commands are generated in a specific order to ensure dependencies are met. For example, VLANs must exist before assigning ports to them.
+</Info>
+
+### connector.py
+
+Handles all SSH operations using Netmiko. Key functions:
+
+<CodeGroup>
+```python connector.py:50-69
+def detect_l3(nc) -> bool:
+    """
+    Detects if switch has ip routing active (Layer 3) or not (Layer 2).
+    
+    Strategy: Runs 'show ip route connected' and looks for lines starting
+    with 'C' (directly connected route). If found, switch is routing.
+    """
+    try:
+        out = nc.send_command("show ip route connected", delay_factor=2)
+        return bool(re.search(r'^C\s+', out, re.MULTILINE))
+    except Exception:
+        return False   # If fails, assume L2 for safety
+```
+
+```python connector.py:72-86
+def send_cmd_by_cmd(nc, commands: list, log_fn=None):
+    """
+    Sends IOS commands individually with adaptive delays.
+    
+    Why command-by-command instead of config_mode + send_config_set?
+    → Some commands (OSPF, ip route) recalculate routing tables
+      and need more time. This method adjusts delay per command.
+    """
+```
+</CodeGroup>
+
+<Warning>
+Commands like `router ospf` or `ip route` trigger routing table recalculation and require longer delays (6s vs 2s) to prevent timeouts.
+</Warning>
+
+## UI Layer: Graphical Interface
+
+The `ui/` module implements a 9-tab Tkinter interface. Each tab is built by a dedicated module:
+
+| Module | Tabs | Responsibility |
+|--------|------|----------------|
+| `widgets.py` | — | Widget factory with consistent styling |
+| `tabs_sw_dhcp.py` | ① ② | Switch management and DHCP pool configuration |
+| `tab_vlan.py` | ③ | VLAN creation and port assignment |
+| `tab_routing.py` | ④ | Static routes and OSPF configuration |
+| `tab_qos.py` | ⑤ | QoS MQC (class-map, policy-map, service-policy) |
+| `tab_exec_backup.py` | ⑥ ⑦ | Command execution and backup (local + S3) |
+| `tab_security_gre.py` | ⑧ ⑨ | Security settings and GRE/IPsec tunnels |
+
+### Main Orchestrator: app.py
+
+The `SwitchConfiguratorV2` class maintains global state and coordinates all tabs:
+
+```python app.py:47-62
+class SwitchConfiguratorV2:
+    """
+    Main class that groups global state and builds the window.
+    
+    Global state (in-memory dict lists):
+      sucursales      : switches the app can configure
+      dhcp_pools      : defined DHCP pools
+      vlans_data      : VLANs with ports, DHCP, and ACLs
+      static_routes   : static routes
+      ospf_networks   : networks to announce via OSPF
+      qos_classes     : QoS class-maps
+      pol_entries     : policy-map entries
+      service_policies: service-policy applications to interfaces
+      gre_tunnels     : GRE over IPsec tunnel configs (v2.2)
+      detected_l3     : last L2/L3 detection result (can be None)
+    """
+```
+
+<Note>
+All configuration is stored in memory during the session. Export to JSON (Tab ⑦) persists it to disk.
+</Note>
+
+## Command Generation Flow
+
+The following diagram shows how user input flows through the system to generate IOS commands:
+
+```mermaid
+flowchart TD
+    A[User configures VLANs in Tab ③] --> B[Data stored in app.vlans_data]
+    C[User configures DHCP in Tab ②] --> D[Data stored in app.dhcp_pools]
+    E[User clicks Deploy in Tab ⑥] --> F[connector.run_on_switch]
+    B --> F
+    D --> F
+    F --> G[connector.detect_l3]
+    G --> H{Is Layer 3?}
+    H -->|Yes| I[build_commands with is_l3=True]
+    H -->|No| J[build_commands with is_l3=False]
+    I --> K[Commands include ip routing, DHCP pools, SVIs with IP]
+    J --> L[Commands skip ip routing, DHCP pools, SVIs without IP]
+    K --> M[send_cmd_by_cmd executes each command]
+    L --> M
+    M --> N[nc.save_config writes to NVRAM]
+```
+
+## Key Design Principles
+
+### 1. Separation of Concerns
+
+- **Core** generates commands based on data structures
+- **UI** collects user input and displays results
+- **App** orchestrates state and coordinates modules
+
+### 2. Automatic Protection
+
+Several mechanisms prevent accidental misconfigurations:
+
+```python constants.py:11-13
+# Interface that is NEVER modified from the app.
+# This interface connects the switch to router/core; touching it could cause loss of access.
+UPLINK_IFACE = "GigabitEthernet0/0"
+```
+
+The cleanup function explicitly protects critical infrastructure:
+
+```python command_builder.py:353-360
+for iface, body in re.findall(
+        r'^interface (\S+)\n((?:[ \t].+\n)*)', raw, re.MULTILINE):
+    if 'Vlan' in iface:
+        continue   # skip SVIs (already handled above)
+    if UPLINK_IFACE.lower() in iface.lower():
+        continue   # NEVER touch the uplink
+```
+
+### 3. Layer Detection
+
+The tool automatically adapts configuration based on switch capabilities:
+
+- **Layer 2 switches**: Skip `ip routing`, DHCP pools, and SVI IP addresses
+- **Layer 3 switches**: Include full routing features
+
+See [Layer 2 vs Layer 3](/concepts/layer2-vs-layer3) for detailed behavior.
+
+## Entry Point
+
+The application starts from `app.py`:
+
+```python app.py:122-126
+if __name__ == "__main__":
+    root = tk.Tk()
+    app  = SwitchConfiguratorV2(root)
+    root.mainloop()
+```
+
+Execution:
+
+```bash
+cd SECURE-BRANCH-lac
+source env/bin/activate
+python app.py
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Layer 2 vs Layer 3" icon="layer-group" href="/concepts/layer2-vs-layer3">
+    Learn how automatic detection works
+  </Card>
+  <Card title="Workflow" icon="diagram-project" href="/concepts/workflow">
+    Understand the 9-tab configuration process
+  </Card>
+</CardGroup>

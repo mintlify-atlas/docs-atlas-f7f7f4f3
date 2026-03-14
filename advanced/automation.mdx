@@ -1,0 +1,630 @@
+---
+title: Automation & Scripting
+description: Use SECURE-BRANCH-lac core modules programmatically without the GUI
+icon: robot
+---
+
+## Overview
+
+SECURE-BRANCH-lac is designed with a **clean separation** between business logic and UI. The `core/` modules can be used independently from the GUI, enabling you to:
+
+- Automate switch configurations in CI/CD pipelines
+- Build custom CLI tools
+- Integrate with network automation frameworks
+- Schedule configuration tasks with cron/systemd
+
+<Info>
+All core modules are located in `core/` and have **zero dependencies** on Tkinter.
+</Info>
+
+## Architecture
+
+The project follows a modular architecture:
+
+```
+SECURE-BRANCH-lac/
+├── app.py                   # GUI entry point
+├── constants.py             # Shared constants
+├── core/                    # Business logic (GUI-independent)
+│   ├── command_builder.py   # Generates IOS commands
+│   └── connector.py         # SSH connection & execution
+└── ui/                      # GUI components (Tkinter)
+    ├── widgets.py
+    ├── tabs_sw_dhcp.py
+    ├── tab_vlan.py
+    ├── tab_routing.py
+    ├── tab_qos.py
+    ├── tab_exec_backup.py
+    └── tab_security_gre.py
+```
+
+<Check>
+The `core/` directory contains pure Python logic with no GUI dependencies, making it perfect for automation.
+</Check>
+
+## Core Modules
+
+### connector.py
+
+Handles SSH connections and command execution using Netmiko.
+
+**Key Functions:**
+
+```python
+from core.connector import (
+    run_on_switch,           # Apply full configuration to a switch
+    fetch_running_config,    # Download running-config
+    test_connection,         # Test SSH connection and detect L2/L3
+    make_device_params,      # Create Netmiko connection parameters
+    detect_l3,              # Detect if switch has IP routing enabled
+    send_cmd_by_cmd         # Send commands with adaptive delays
+)
+```
+
+### command_builder.py
+
+Generates IOS command lists from configuration parameters.
+
+**Key Functions:**
+
+```python
+from core.command_builder import (
+    build_commands,          # Generate full config command list
+    build_cleanup_commands,  # Generate cleanup commands
+    expand_ports            # Normalize port names (Gi0/1 -> GigabitEthernet0/1)
+)
+```
+
+## Basic Usage Examples
+
+### Test SSH Connection
+
+Test connectivity and detect switch capabilities:
+
+```python
+from core.connector import test_connection
+
+# Define switch credentials
+switch = {
+    'name': 'SW-Branch-01',
+    'ip': '192.168.1.10',
+    'user': 'admin',
+    'pass': 'cisco',
+    'secret': 'cisco'
+}
+
+try:
+    result = test_connection(switch)
+    print(f"Connected to: {result['hostname']}")
+    print(f"Layer type: {'L3' if result['is_l3'] else 'L2'}")
+    print(f"IOS version: {result['ver_out']}")
+except Exception as e:
+    print(f"Connection failed: {e}")
+```
+
+**Output:**
+```
+Connected to: SW-Branch-01
+Layer type: L3
+IOS version: vios_l2-ADVENTERPRISEK9-M, Version 15.2
+```
+
+### Fetch Running Config
+
+Download and save the current configuration:
+
+```python
+from core.connector import fetch_running_config
+from datetime import datetime
+
+switch = {
+    'ip': '192.168.1.10',
+    'user': 'admin',
+    'pass': 'cisco',
+    'secret': 'cisco'
+}
+
+try:
+    config = fetch_running_config(switch)
+    
+    # Save to file
+    filename = f"backup_{switch['ip']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+    with open(filename, 'w') as f:
+        f.write(config)
+    
+    print(f"Configuration saved to {filename}")
+    print(f"Size: {len(config)} bytes")
+except Exception as e:
+    print(f"Failed to fetch config: {e}")
+```
+
+### Apply Configuration
+
+Configure a switch with VLANs, DHCP, and routing:
+
+```python
+from core.connector import run_on_switch
+
+# Define switch
+switch = {
+    'name': 'SW-Branch-01',
+    'ip': '192.168.1.10',
+    'user': 'admin',
+    'pass': 'cisco',
+    'secret': 'cisco'
+}
+
+# Define configuration parameters
+config_params = {
+    # Enable IP routing
+    'chk_intervlan': True,
+    
+    # DHCP pools
+    'dhcp_pools': [
+        {
+            'name': 'VLAN10_POOL',
+            'net': '10.1.10.0',
+            'mask': '255.255.255.0',
+            'gw': '10.1.10.1'
+        },
+        {
+            'name': 'VLAN20_POOL',
+            'net': '10.1.20.0',
+            'mask': '255.255.255.0',
+            'gw': '10.1.20.1'
+        }
+    ],
+    
+    # VLANs
+    'vlans_data': [
+        {
+            'id': 10,
+            'name': 'DATA',
+            'ports': 'Gi0/1-2',
+            'mode': 'access',
+            'dhcp_idx': 0,  # Index in dhcp_pools
+            'ip': '10.1.10.1',
+            'mask': '255.255.255.0'
+        },
+        {
+            'id': 20,
+            'name': 'VOICE',
+            'ports': 'Gi0/3',
+            'mode': 'access',
+            'dhcp_idx': 1,
+            'ip': '10.1.20.1',
+            'mask': '255.255.255.0'
+        }
+    ],
+    
+    # Static routes
+    'static_routes': [
+        {
+            'dest': '0.0.0.0',
+            'mask': '0.0.0.0',
+            'nexthop': '192.168.1.1'
+        }
+    ],
+    
+    # OSPF (disabled)
+    'chk_ospf': False,
+    'ospf_pid': '',
+    'ospf_networks': [],
+    
+    # QoS (disabled)
+    'qos_classes': [],
+    'pol_entries': [],
+    'pol_name': '',
+    'service_policies': [],
+    
+    # Security (optional)
+    'enable_pw': 'MySecurePassword123',
+    'login_attempts': '5',
+    'login_window': '60',
+    'login_block_for': '120',
+    'banner_text': 'Unauthorized access prohibited',
+    
+    # GRE tunnels (disabled)
+    'gre_tunnels': []
+}
+
+# Custom logging function
+def my_logger(msg):
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
+
+# Apply configuration
+success = run_on_switch(
+    sw=switch,
+    config_params=config_params,
+    do_clean=True,  # Clean previous config first
+    log_fn=my_logger
+)
+
+if success:
+    print("Configuration applied successfully!")
+else:
+    print("Configuration failed!")
+```
+
+**Output:**
+```
+[14:32:10] ────────────────────────────────────────────────────────
+[14:32:10]   Sucursal: SW-Branch-01  |  192.168.1.10
+[14:32:10] ────────────────────────────────────────────────────────
+[14:32:12]   ✔ Conectado: 'SW-Branch-01'  |  Layer 3
+[14:32:12]   [Limpieza] 8 comandos...
+[14:32:15]   [Limpieza] ✔
+[14:32:15]   [Config] Enviando 45 comandos...
+[14:32:45]   ✔ SW-Branch-01 — GUARDADO EXITOSAMENTE
+Configuration applied successfully!
+```
+
+## Advanced Examples
+
+### Multi-Switch Deployment
+
+Configure multiple switches in parallel:
+
+```python
+from core.connector import run_on_switch
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+
+# Define switches
+switches = [
+    {'name': 'SW-Branch-01', 'ip': '192.168.1.10', 'user': 'admin', 'pass': 'cisco', 'secret': 'cisco'},
+    {'name': 'SW-Branch-02', 'ip': '192.168.1.11', 'user': 'admin', 'pass': 'cisco', 'secret': 'cisco'},
+    {'name': 'SW-Branch-03', 'ip': '192.168.1.12', 'user': 'admin', 'pass': 'cisco', 'secret': 'cisco'},
+]
+
+# Shared configuration
+config_params = {
+    'chk_intervlan': True,
+    'dhcp_pools': [...],
+    'vlans_data': [...],
+    'static_routes': [...],
+    'chk_ospf': False,
+    'ospf_pid': '',
+    'ospf_networks': [],
+    'qos_classes': [],
+    'pol_entries': [],
+    'pol_name': '',
+    'service_policies': [],
+    'enable_pw': '',
+    'login_attempts': '',
+    'login_window': '',
+    'login_block_for': '',
+    'banner_text': '',
+    'gre_tunnels': []
+}
+
+def configure_switch(switch):
+    """Configure a single switch and return result"""
+    print(f"Starting {switch['name']}...")
+    success = run_on_switch(
+        sw=switch,
+        config_params=config_params,
+        do_clean=True,
+        log_fn=lambda msg: print(f"[{switch['name']}] {msg}")
+    )
+    return switch['name'], success
+
+# Execute in parallel (max 3 concurrent connections)
+with ThreadPoolExecutor(max_workers=3) as executor:
+    futures = [executor.submit(configure_switch, sw) for sw in switches]
+    
+    results = {}
+    for future in as_completed(futures):
+        name, success = future.result()
+        results[name] = success
+        status = "✔ SUCCESS" if success else "✘ FAILED"
+        print(f"{name}: {status}")
+
+# Summary
+print("\n" + "="*50)
+print(f"Successful: {sum(results.values())}")
+print(f"Failed: {len(results) - sum(results.values())}")
+```
+
+### Generate Commands Without Execution
+
+Generate IOS commands for review without applying them:
+
+```python
+from core.command_builder import build_commands
+
+config_params = {
+    'chk_intervlan': True,
+    'dhcp_pools': [
+        {'name': 'VLAN10', 'net': '10.1.10.0', 'mask': '255.255.255.0', 'gw': '10.1.10.1'}
+    ],
+    'vlans_data': [
+        {
+            'id': 10,
+            'name': 'DATA',
+            'ports': 'Gi0/1-2',
+            'mode': 'access',
+            'dhcp_idx': 0,
+            'ip': '10.1.10.1',
+            'mask': '255.255.255.0'
+        }
+    ],
+    'static_routes': [{'dest': '0.0.0.0', 'mask': '0.0.0.0', 'nexthop': '192.168.1.1'}],
+    'chk_ospf': False,
+    'ospf_pid': '',
+    'ospf_networks': [],
+    'qos_classes': [],
+    'pol_entries': [],
+    'pol_name': '',
+    'service_policies': [],
+    'enable_pw': '',
+    'login_attempts': '',
+    'login_window': '',
+    'login_block_for': '',
+    'banner_text': '',
+    'gre_tunnels': []
+}
+
+# Generate commands for L3 switch
+commands = build_commands(
+    is_l3=True,
+    log_fn=print,
+    **config_params
+)
+
+# Print or save commands
+print("\n".join(commands))
+
+# Save to file
+with open('commands.txt', 'w') as f:
+    f.write('configure terminal\n')
+    for cmd in commands:
+        f.write(cmd + '\n')
+    f.write('end\n')
+    f.write('write memory\n')
+```
+
+### Custom Connection Parameters
+
+Create a Netmiko connection with custom parameters:
+
+```python
+from core.connector import make_device_params
+from netmiko import ConnectHandler
+
+switch = {
+    'ip': '192.168.1.10',
+    'user': 'admin',
+    'pass': 'cisco',
+    'secret': 'cisco'
+}
+
+# Get base parameters
+params = make_device_params(switch)
+
+# Customize parameters
+params['global_delay_factor'] = 4  # Slower switch
+params['read_timeout_override'] = 120  # Longer timeout
+params['conn_timeout'] = 30  # Connection timeout
+
+# Connect and execute custom commands
+with ConnectHandler(**params) as nc:
+    nc.enable()
+    
+    # Check interfaces
+    output = nc.send_command('show ip interface brief')
+    print(output)
+    
+    # Check routing table
+    output = nc.send_command('show ip route')
+    print(output)
+```
+
+## Integration Examples
+
+### Ansible Integration
+
+Create an Ansible module wrapper:
+
+```python
+#!/usr/bin/env python3
+# library/secure_branch_config.py
+
+from ansible.module_utils.basic import AnsibleModule
+import sys
+import os
+
+# Add SECURE-BRANCH-lac to path
+sys.path.insert(0, '/path/to/SECURE-BRANCH-lac')
+
+from core.connector import run_on_switch
+
+def main():
+    module = AnsibleModule(
+        argument_spec=dict(
+            host=dict(type='str', required=True),
+            username=dict(type='str', required=True),
+            password=dict(type='str', required=True, no_log=True),
+            secret=dict(type='str', required=True, no_log=True),
+            vlans=dict(type='list', required=True),
+            dhcp_pools=dict(type='list', default=[]),
+            static_routes=dict(type='list', default=[]),
+            clean=dict(type='bool', default=False)
+        )
+    )
+    
+    switch = {
+        'name': module.params['host'],
+        'ip': module.params['host'],
+        'user': module.params['username'],
+        'pass': module.params['password'],
+        'secret': module.params['secret']
+    }
+    
+    config_params = {
+        'chk_intervlan': True,
+        'dhcp_pools': module.params['dhcp_pools'],
+        'vlans_data': module.params['vlans'],
+        'static_routes': module.params['static_routes'],
+        'chk_ospf': False,
+        'ospf_pid': '',
+        'ospf_networks': [],
+        'qos_classes': [],
+        'pol_entries': [],
+        'pol_name': '',
+        'service_policies': [],
+        'enable_pw': '',
+        'login_attempts': '',
+        'login_window': '',
+        'login_block_for': '',
+        'banner_text': '',
+        'gre_tunnels': []
+    }
+    
+    success = run_on_switch(
+        sw=switch,
+        config_params=config_params,
+        do_clean=module.params['clean'],
+        log_fn=None
+    )
+    
+    if success:
+        module.exit_json(changed=True, msg="Configuration applied")
+    else:
+        module.fail_json(msg="Configuration failed")
+
+if __name__ == '__main__':
+    main()
+```
+
+**Playbook:**
+```yaml
+- name: Configure branch switches
+  hosts: switches
+  tasks:
+    - name: Apply VLAN configuration
+      secure_branch_config:
+        host: "{{ inventory_hostname }}"
+        username: admin
+        password: "{{ switch_password }}"
+        secret: "{{ enable_secret }}"
+        clean: true
+        dhcp_pools:
+          - name: VLAN10_POOL
+            net: 10.1.10.0
+            mask: 255.255.255.0
+            gw: 10.1.10.1
+        vlans:
+          - id: 10
+            name: DATA
+            ports: Gi0/1-2
+            mode: access
+            dhcp_idx: 0
+            ip: 10.1.10.1
+            mask: 255.255.255.0
+```
+
+### Scheduled Backups with Cron
+
+Create a backup script:
+
+```python
+#!/usr/bin/env python3
+# backup_switches.py
+
+import sys
+sys.path.insert(0, '/path/to/SECURE-BRANCH-lac')
+
+from core.connector import fetch_running_config
+import boto3
+from datetime import datetime
+import json
+
+# Load switch inventory
+with open('/etc/switches.json') as f:
+    switches = json.load(f)
+
+# Configure S3
+s3 = boto3.client('s3', region_name='us-east-1')
+bucket = 'network-backups'
+
+# Backup each switch
+for switch in switches:
+    try:
+        print(f"Backing up {switch['name']}...")
+        config = fetch_running_config(switch)
+        
+        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        s3_key = f"backups/{switch['name']}/{timestamp}.txt"
+        
+        header = f"""# Backup: {switch['name']}
+# IP: {switch['ip']}
+# Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+{'#'*60}\n\n"""
+        
+        s3.put_object(
+            Bucket=bucket,
+            Key=s3_key,
+            Body=(header + config).encode('utf-8'),
+            ServerSideEncryption='AES256'
+        )
+        
+        print(f"  ✔ Uploaded to s3://{bucket}/{s3_key}")
+    except Exception as e:
+        print(f"  ✘ Failed: {e}")
+```
+
+**Crontab:**
+```bash
+# Backup all switches daily at 2 AM
+0 2 * * * /usr/bin/python3 /opt/scripts/backup_switches.py >> /var/log/switch-backup.log 2>&1
+```
+
+## Best Practices
+
+<CardGroup cols={2}>
+  <Card title="Use Logging" icon="file-lines">
+    Always provide a `log_fn` to track execution and debug issues
+  </Card>
+  <Card title="Error Handling" icon="shield">
+    Wrap calls in try/except blocks to handle network failures gracefully
+  </Card>
+  <Card title="Validate First" icon="check">
+    Use `test_connection()` before applying configurations
+  </Card>
+  <Card title="Clean Before Deploy" icon="broom">
+    Use `do_clean=True` to ensure consistent configuration state
+  </Card>
+</CardGroup>
+
+## Environment Variables
+
+For production automation, use environment variables for credentials:
+
+```python
+import os
+from core.connector import run_on_switch
+
+switch = {
+    'name': os.getenv('SWITCH_NAME'),
+    'ip': os.getenv('SWITCH_IP'),
+    'user': os.getenv('SWITCH_USER'),
+    'pass': os.getenv('SWITCH_PASS'),
+    'secret': os.getenv('SWITCH_SECRET')
+}
+
+# Verify all credentials are set
+if not all(switch.values()):
+    raise ValueError("Missing required environment variables")
+```
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="AWS S3 Backup" icon="cloud" href="/advanced/aws-s3-backup">
+    Automated S3 backup integration
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/advanced/troubleshooting">
+    Common automation issues
+  </Card>
+</CardGroup>

@@ -1,0 +1,402 @@
+---
+title: Layer 2 vs Layer 3 Detection
+description: How SECURE-BRANCH-lac automatically adapts configuration based on switch capabilities
+icon: 'layer-group'
+---
+
+SECURE-BRANCH-lac automatically detects whether a switch operates at Layer 2 (switching only) or Layer 3 (switching + routing) and adjusts the configuration accordingly. This prevents errors and ensures compatibility with both switch types.
+
+## Detection Mechanism
+
+The detection happens before any configuration is applied:
+
+```python connector.py:50-69
+def detect_l3(nc) -> bool:
+    """
+    Detects if switch has ip routing active (Layer 3) or not (Layer 2).
+    
+    Strategy: Runs 'show ip route connected' and looks for lines starting
+    with 'C' (directly connected route). If found, switch is routing.
+    
+    Parameters
+    ----------
+    nc : Active Netmiko connection (in enable mode).
+    
+    Returns
+    -------
+    bool : True = Layer 3 (ip routing active), False = Layer 2.
+    """
+    try:
+        out = nc.send_command("show ip route connected", delay_factor=2)
+        return bool(re.search(r'^C\\s+', out, re.MULTILINE))
+    except Exception:
+        return False   # If fails, assume L2 for safety
+```
+
+### How It Works
+
+1. Execute `show ip route connected` on the switch
+2. Search output for lines starting with `C` (directly connected routes)
+3. If found → **Layer 3** (routing is active)
+4. If not found → **Layer 2** (switch-only mode)
+5. On error → Default to **Layer 2** (safest assumption)
+
+<Info>
+Layer 2 switches don't have routing tables, so the command returns empty or errors. Layer 3 switches show connected routes for their SVIs.
+</Info>
+
+## Configuration Differences
+
+The detected layer type affects which commands are generated:
+
+### Commands ONLY for Layer 3
+
+<CodeGroup>
+```cisco IP Routing
+! Enable routing capability
+ip routing
+service dhcp
+```
+
+```cisco DHCP Pools
+! Exclude gateway from DHCP range
+ip dhcp excluded-address 192.168.10.1
+
+! Define DHCP pool
+ip dhcp pool VLAN10_POOL
+ network 192.168.10.0 255.255.255.0
+ default-router 192.168.10.1
+ dns-server 8.8.8.8
+ exit
+```
+
+```cisco SVI with IP Address
+! SVI acts as gateway for VLAN
+interface vlan 10
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+ exit
+```
+</CodeGroup>
+
+### Commands for BOTH Layer 2 and Layer 3
+
+<CodeGroup>
+```cisco VLAN Creation
+! VLANs work on both L2 and L3
+vlan 10
+ name DATA
+ exit
+```
+
+```cisco Port Assignment
+! Port modes work on both L2 and L3
+interface range GigabitEthernet0/1-3
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+ no shutdown
+ exit
+```
+
+```cisco Security ACLs
+! ACLs are created on both, but only applied to SVIs on L3
+ip access-list extended SEGURIDAD_VLAN_10
+ deny tcp any host 157.240.22.35 eq 443
+ permit ip any any
+ exit
+```
+</CodeGroup>
+
+## Implementation in command_builder.py
+
+The `build_commands` function receives `is_l3` as a parameter and conditionally generates commands:
+
+```python command_builder.py:108-113
+# ── 1. ip routing (only Layer 3 switches) ─────────────────────────────────
+# On L2 switches this command doesn't exist; automatically skipped.
+if chk_intervlan and is_l3:
+    cmds += ["ip routing", "service dhcp"]
+elif not is_l3 and log_fn:
+    log_fn("  [INFO] L2 switch detected → skipping 'ip routing' and SVIs with IP")
+```
+
+```python command_builder.py:115-127
+# ── 2. DHCP pools (only Layer 3 switches) ──────────────────────────────────────
+# On L2 switches, DHCP is handled by R1 (router-on-a-stick).
+if is_l3:
+    for pool in dhcp_pools:
+        cmds.append(f"ip dhcp excluded-address {pool['gw']}")
+        cmds += [
+            f"ip dhcp pool {pool['name']}",
+            f"network {pool['net']} {pool['mask']}",
+            f"default-router {pool['gw']}",
+            "dns-server 8.8.8.8",
+            "exit"
+        ]
+```
+
+```python command_builder.py:188-207
+# ── 6. SVIs — Switch Virtual Interfaces (only L3) ─────────────────────────
+# The SVI is the virtual IP of the switch for that VLAN; acts as gateway.
+# On L2 there are no SVIs with IP; gateway is on R1.
+if is_l3:
+    for v in vlans_data:
+        acl_name  = f"SEGURIDAD_VLAN_{v['id']}"
+        needs_acl = v['block_social'] or v['custom_acl']
+        svi_ip = svi_mask = None
+        if v['dhcp_idx'] is not None:
+            # Take gateway IP from DHCP pool associated with this VLAN
+            p = dhcp_pools[v['dhcp_idx']]
+            svi_ip, svi_mask = p['gw'], p['mask']
+        if svi_ip or needs_acl:
+            cmds.append(f"interface vlan {v['id']}")
+            if svi_ip:
+                cmds += [f"ip address {svi_ip} {svi_mask}", "no shutdown"]
+            if needs_acl:
+                # Apply ACL inbound to SVI
+                cmds.append(f"ip access-group {acl_name} in")
+            cmds.append("exit")
+```
+
+## Execution Flow
+
+When deploying to a switch, detection happens automatically:
+
+```python connector.py:157-164
+nc       = ConnectHandler(**make_device_params(sw))
+nc.enable()
+hostname = nc.find_prompt().replace("#", "").strip()
+is_l3    = detect_l3(nc)
+layer    = "Layer 3" if is_l3 else "Layer 2"
+if log_fn:
+    log_fn(f"  ✔ Connected: '{hostname}'  |  {layer}")
+```
+
+```python connector.py:185-194
+# ── Command generation and execution ────────────────────────────────────
+cmds = build_commands(is_l3=is_l3, log_fn=log_fn, **config_params)
+if cmds:
+    if log_fn:
+        log_fn(f"  [Config] Sending {len(cmds)} commands...")
+    nc.config_mode()
+    time.sleep(0.3)
+    send_cmd_by_cmd(nc, cmds, log_fn)
+    nc.exit_config_mode()
+    time.sleep(0.3)
+```
+
+<Note>
+Detection result is stored in `app.detected_l3` and displayed in the Execution tab log.
+</Note>
+
+## Example: Layer 2 Switch
+
+### Detection Output
+
+```text
+────────────────────────────────────────────────────────
+  Branch: SW-CDMX  |  192.168.1.10
+────────────────────────────────────────────────────────
+  ✔ Connected: 'SW-CDMX'  |  Layer 2
+  [INFO] L2 switch detected → skipping 'ip routing' and SVIs with IP
+```
+
+### Generated Commands (Sample)
+
+```cisco
+! VLANs are created normally
+vlan 10
+name DATA
+exit
+
+! Ports assigned normally
+interface range GigabitEthernet0/1-3
+switchport mode access
+switchport access vlan 10
+spanning-tree portfast
+no shutdown
+exit
+
+! NO ip routing
+! NO ip dhcp pool
+! NO interface vlan 10 with IP address
+```
+
+## Example: Layer 3 Switch
+
+### Detection Output
+
+```text
+────────────────────────────────────────────────────────
+  Branch: SW-GDL  |  192.168.1.20
+────────────────────────────────────────────────────────
+  ✔ Connected: 'SW-GDL'  |  Layer 3
+```
+
+### Generated Commands (Sample)
+
+```cisco
+! Routing enabled
+ip routing
+service dhcp
+
+! DHCP pool created
+ip dhcp excluded-address 192.168.10.1
+ip dhcp pool VLAN10_POOL
+network 192.168.10.0 255.255.255.0
+default-router 192.168.10.1
+dns-server 8.8.8.8
+exit
+
+! VLANs created
+vlan 10
+name DATA
+exit
+
+! Ports assigned
+interface range GigabitEthernet0/1-3
+switchport mode access
+switchport access vlan 10
+spanning-tree portfast
+no shutdown
+exit
+
+! SVI with gateway IP
+interface vlan 10
+ip address 192.168.10.1 255.255.255.0
+no shutdown
+exit
+```
+
+## Architecture Implications
+
+### Layer 2 Network Design
+
+```text
+┌─────────────────┐
+│   Router R1     │ ← DHCP server and gateway for all VLANs
+│  (Layer 3)      │
+└────────┬────────┘
+         │ Trunk (802.1Q)
+         │ All VLANs tagged
+┌────────┴────────┐
+│   Switch SW1    │ ← Only switches traffic between VLANs
+│  (Layer 2)      │    Router-on-a-stick topology
+└─────────────────┘
+```
+
+### Layer 3 Network Design
+
+```text
+┌─────────────────┐
+│   Router R1     │ ← Only provides internet access (NAT)
+│                 │    and routing between sites (OSPF/GRE)
+└────────┬────────┘
+         │ Single link
+┌────────┴────────┐
+│   Switch SW1    │ ← DHCP server and gateway for VLANs
+│  (Layer 3)      │    SVIs act as gateways
+│                 │    Routes between VLANs locally
+└─────────────────┘
+```
+
+## Protection Guarantees
+
+The automatic detection provides several safety guarantees:
+
+<CardGroup cols={2}>
+  <Card title="No Invalid Commands" icon="shield-check">
+    L2 switches won't receive `ip routing` or SVI IP commands that would error
+  </Card>
+  <Card title="No Orphaned VLANs" icon="link">
+    L2 VLANs won't get DHCP pools they can't serve (R1 handles DHCP)
+  </Card>
+  <Card title="ACL Safety" icon="lock">
+    ACLs are created but only applied to SVIs on L3 switches
+  </Card>
+  <Card title="Graceful Fallback" icon="life-ring">
+    Detection errors default to L2 (most restrictive/safe mode)
+  </Card>
+</CardGroup>
+
+## Manual Override
+
+Users control routing via the "Activate ip routing" checkbox in Tab ④ (Routing):
+
+- **Checked + L3 detected**: `ip routing` is sent
+- **Checked + L2 detected**: Command is skipped with warning in log
+- **Unchecked**: No routing commands regardless of detection
+
+```python command_builder.py:108-113
+if chk_intervlan and is_l3:
+    cmds += ["ip routing", "service dhcp"]
+elif not is_l3 and log_fn:
+    log_fn("  [INFO] L2 switch detected → skipping 'ip routing' and SVIs with IP")
+```
+
+<Warning>
+Even if you enable "ip routing" in the UI, it will only be applied to Layer 3 switches. The tool will never send invalid commands to Layer 2 hardware.
+</Warning>
+
+## Testing Layer Detection
+
+You can verify detection by clicking "Test Connection" in Tab ① (Branches). The result shows:
+
+- Hostname from switch prompt
+- Detected layer (Layer 2 or Layer 3)
+- First 50 characters of `show version | include IOS`
+
+```python connector.py:241-271
+def test_connection(sw: dict):
+    """
+    Tests SSH connection to switch and detects Layer 2 vs Layer 3.
+    
+    Returns
+    -------
+    dict : {
+        'hostname': str,    # switch name (from prompt)
+        'is_l3':    bool,   # True = Layer 3
+        'ver_out':  str,    # output of 'show version | include IOS' (first 50 chars)
+    }
+    """
+    nc      = ConnectHandler(**make_device_params(sw))
+    nc.enable()
+    ver_out = nc.send_command("show version | include IOS", delay_factor=2)
+    is_l3   = detect_l3(nc)
+    hostname = nc.find_prompt().replace("#", "").strip()
+    nc.disconnect()
+    return {
+        'hostname': hostname,
+        'is_l3':    is_l3,
+        'ver_out':  ver_out.strip()[:50],
+    }
+```
+
+## Best Practices
+
+<Steps>
+  <Step title="Test Before Deploy">
+    Always test connection in Tab ① to verify layer detection before configuring VLANs
+  </Step>
+  <Step title="Check Execution Logs">
+    Review the log in Tab ⑥ to confirm detected layer matches expectations
+  </Step>
+  <Step title="Match Network Design">
+    If using router-on-a-stick, ensure switches are detected as Layer 2
+  </Step>
+  <Step title="Verify SVI Behavior">
+    On Layer 3 switches, confirm SVIs come up with correct IP addresses
+  </Step>
+</Steps>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="cube" href="/concepts/architecture">
+    Understand the modular code structure
+  </Card>
+  <Card title="Workflow" icon="diagram-project" href="/concepts/workflow">
+    Learn the 9-tab configuration process
+  </Card>
+</CardGroup>

@@ -1,0 +1,215 @@
+---
+title: 'Constants'
+description: 'Global application constants for UI theme, QoS presets, and protected interfaces'
+---
+
+The `constants` module centralizes all global constants used throughout SECURE-BRANCH-lac. Modify this file to customize the visual theme, default QoS values, or protected infrastructure settings.
+
+## Application Metadata
+
+<ResponseField name="APP_VERSION" type="str">
+  Current application version string displayed in the UI.
+  
+  **Value**: `"v2.2 | IOSvL2 15.2 / GRE-IPsec / S3 Backup"`
+</ResponseField>
+
+**Example**
+
+```python
+from constants import APP_VERSION
+
+print(f"Running SECURE-BRANCH-lac {APP_VERSION}")
+```
+
+---
+
+## Protected Interfaces
+
+<ResponseField name="UPLINK_IFACE" type="str">
+  The uplink interface that connects the switch to the router/core network. This interface is **never modified** by the application to prevent loss of management access.
+  
+  **Value**: `"GigabitEthernet0/0"`
+  
+  **Why protect it?**  
+  Modifying the uplink interface can disconnect the switch from the management network, requiring console access to recover.
+</ResponseField>
+
+**Example**
+
+```python
+from constants import UPLINK_IFACE
+
+def is_safe_to_modify(interface: str) -> bool:
+    """Check if an interface can be safely modified."""
+    return UPLINK_IFACE.lower() not in interface.lower()
+
+print(is_safe_to_modify("GigabitEthernet0/1"))  # True
+print(is_safe_to_modify("GigabitEthernet0/0"))  # False
+```
+
+---
+
+## QoS DSCP Presets
+
+<ResponseField name="DSCP_PRESETS" type="list">
+  Predefined DSCP (Differentiated Services Code Point) values for QoS configuration. Each entry is a tuple `(label, ios_value)`.
+  
+  **Structure**: `List[Tuple[str, str]]`
+  
+  **Values**:
+  - `("EF — Voz/Video (46)", "ef")` - Expedited Forwarding for voice/video
+  - `("AF41 — Video conferencia (34)", "af41")` - Video conferencing
+  - `("AF31 — Llamadas (26)", "af31")` - Voice calls
+  - `("AF21 — Datos críticos (18)", "af21")` - Critical data
+  - `("AF11 — Datos normales (10)", "af11")` - Normal data
+  - `("CS3 — Señalización (24)", "cs3")` - Signaling traffic
+  - `("CS1 — Scavenger (8)", "cs1")` - Low-priority/scavenger
+  - `("Default — Best effort (0)", "default")` - Best effort (no QoS)
+</ResponseField>
+
+**DSCP Classes Explained**
+
+- **EF (Expedited Forwarding)**: Lowest latency, highest priority. Use for real-time voice and video.
+- **AFxx (Assured Forwarding)**: Guaranteed bandwidth with drop precedence. Format: `AF<class><drop>`.
+- **CSx (Class Selector)**: Backward compatibility with IP Precedence (legacy).
+- **Default**: No special treatment (best effort).
+
+**Example**
+
+```python
+from constants import DSCP_PRESETS
+
+# Display all available DSCP options
+print("Available DSCP Markings:")
+for label, ios_value in DSCP_PRESETS:
+    print(f"  {label} → IOS: {ios_value}")
+
+# Use in QoS class-map
+for label, dscp_value in DSCP_PRESETS:
+    if "Voz" in label:  # Find voice preset
+        qos_class = {
+            "name": "VOICE_CLASS",
+            "match_type": "match-all",
+            "criteria": "dscp",
+            "value": dscp_value,
+        }
+        print(f"Voice QoS class: {qos_class}")
+        break
+```
+
+---
+
+## UI Color Theme
+
+GitHub Dark-inspired color palette for the Tkinter GUI.
+
+### Background Colors
+
+<ResponseField name="BG" type="str">
+  Main window background color.  
+  **Value**: `"#0d1117"`
+</ResponseField>
+
+<ResponseField name="BG2" type="str">
+  Panel and frame background color.  
+  **Value**: `"#161b22"`
+</ResponseField>
+
+<ResponseField name="BG3" type="str">
+  Input field and widget background color.  
+  **Value**: `"#21262d"`
+</ResponseField>
+
+### Accent Colors
+
+<ResponseField name="ACCENT" type="str">
+  Primary accent color (blue) for emphasis and links.  
+  **Value**: `"#58a6ff"`
+</ResponseField>
+
+<ResponseField name="ACCENT2" type="str">
+  Secondary accent color (orange/red) for action buttons.  
+  **Value**: `"#f78166"`
+</ResponseField>
+
+### Status Colors
+
+<ResponseField name="SUCCESS" type="str">
+  Success state color (green).  
+  **Value**: `"#3fb950"`
+</ResponseField>
+
+<ResponseField name="WARN" type="str">
+  Warning state color (yellow).  
+  **Value**: `"#d29922"`
+</ResponseField>
+
+### Text Colors
+
+<ResponseField name="TEXT" type="str">
+  Primary text color (light gray).  
+  **Value**: `"#c9d1d9"`
+</ResponseField>
+
+<ResponseField name="TEXT2" type="str">
+  Secondary text color (muted gray).  
+  **Value**: `"#8b949e"`
+</ResponseField>
+
+### Border Color
+
+<ResponseField name="BORDER" type="str">
+  Widget border color.  
+  **Value**: `"#30363d"`
+</ResponseField>
+
+**Example**
+
+```python
+import tkinter as tk
+from constants import BG, BG2, ACCENT, TEXT, BORDER
+
+root = tk.Tk()
+root.configure(bg=BG)
+
+frame = tk.Frame(root, bg=BG2, highlightbackground=BORDER, highlightthickness=1)
+frame.pack(padx=20, pady=20)
+
+label = tk.Label(
+    frame,
+    text="SECURE-BRANCH-lac",
+    bg=BG2,
+    fg=ACCENT,
+    font=("Courier", 16, "bold")
+)
+label.pack(padx=10, pady=10)
+
+button = tk.Button(
+    frame,
+    text="Apply Config",
+    bg=ACCENT,
+    fg=BG,
+    font=("Courier", 12)
+)
+button.pack(padx=10, pady=10)
+
+root.mainloop()
+```
+
+**Customization**
+
+To change the theme, edit the color hex values in `constants.py` and restart the application. All UI components reference these constants, so changes apply globally.
+
+```python
+# Example: Switch to a light theme
+BG      = "#ffffff"  # White
+BG2     = "#f6f8fa"  # Light gray
+BG3     = "#ffffff"  # White
+ACCENT  = "#0969da"  # GitHub blue
+ACCENT2 = "#cf222e"  # GitHub red
+SUCCESS = "#1a7f37"  # GitHub green
+WARN    = "#bf8700"  # GitHub yellow
+TEXT    = "#24292f"  # Dark gray
+TEXT2   = "#57606a"  # Medium gray
+BORDER  = "#d0d7de"  # Light border
+```

@@ -1,0 +1,331 @@
+---
+title: "Widget Factory"
+description: "Reusable Tkinter widget factory functions with consistent styling"
+---
+
+## Overview
+
+The `ui/widgets.py` module provides factory functions for creating styled Tkinter widgets with consistent visual appearance across the application. This centralized approach ensures that all UI elements follow the same dark theme and styling conventions.
+
+## Style Application
+
+### apply_style
+
+Configures the global ttk theme for the application. Must be called once during main window initialization.
+
+```python
+def apply_style(root)
+```
+
+<ParamField path="root" type="tk.Tk" required>
+  The Tkinter root window to apply the style theme to.
+</ParamField>
+
+**Customizes:** Notebook, Tabs, Frame, LabelFrame, Combobox, Checkbutton, Scrollbar
+
+**Example:**
+```python
+import tkinter as tk
+from ui.widgets import apply_style
+
+root = tk.Tk()
+apply_style(root)
+```
+
+## Widget Factory Functions
+
+### make_frame
+
+Creates a simple frame with panel background.
+
+```python
+def make_frame(parent) -> tk.Frame
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this frame.
+</ParamField>
+
+**Returns:** `tk.Frame` with `BG2` background color
+
+**Example:**
+```python
+frame = make_frame(parent_window)
+```
+
+---
+
+### make_label
+
+Creates a styled label widget.
+
+```python
+def make_label(parent, text, fg=TEXT2, font=("Consolas", 9), **kw) -> tk.Label
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this label.
+</ParamField>
+
+<ParamField path="text" type="str" required>
+  The text content to display in the label.
+</ParamField>
+
+<ParamField path="fg" type="str" default="TEXT2">
+  Foreground (text) color. Can be overridden for status colors.
+</ParamField>
+
+<ParamField path="font" type="tuple" default='("Consolas", 9)'>
+  Font specification as (family, size, *style).
+</ParamField>
+
+<ParamField path="**kw" type="dict">
+  Additional keyword arguments passed to tk.Label.
+</ParamField>
+
+**Example:**
+```python
+label = make_label(frame, "IP Address:", fg="#00d9ff")
+```
+
+---
+
+### make_entry
+
+Creates a text entry field.
+
+```python
+def make_entry(parent, width=18, show="", state="normal") -> tk.Entry
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this entry field.
+</ParamField>
+
+<ParamField path="width" type="int" default="18">
+  Width of the entry field in characters.
+</ParamField>
+
+<ParamField path="show" type="str" default="">
+  Character to display instead of actual input. Use `"*"` for password fields, `""` for plain text.
+</ParamField>
+
+<ParamField path="state" type="str" default="normal">
+  Widget state: `"normal"` or `"disabled"`.
+</ParamField>
+
+**Example:**
+```python
+# Regular text entry
+ip_entry = make_entry(frame, width=20)
+
+# Password entry
+password_entry = make_entry(frame, width=20, show="*")
+```
+
+---
+
+### make_button
+
+Creates a styled button with hover effects.
+
+```python
+def make_button(parent, text, cmd, color=ACCENT2, fg="white", **kw) -> tk.Button
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this button.
+</ParamField>
+
+<ParamField path="text" type="str" required>
+  The text label displayed on the button.
+</ParamField>
+
+<ParamField path="cmd" type="callable" required>
+  The callback function to execute when the button is clicked.
+</ParamField>
+
+<ParamField path="color" type="str" default="ACCENT2">
+  Background color of the button (default is orange/red accent color).
+</ParamField>
+
+<ParamField path="fg" type="str" default="white">
+  Text color of the button.
+</ParamField>
+
+<ParamField path="**kw" type="dict">
+  Additional keyword arguments passed to tk.Button.
+</ParamField>
+
+**Example:**
+```python
+def on_connect():
+    print("Connecting...")
+
+connect_btn = make_button(frame, "Connect", on_connect)
+success_btn = make_button(frame, "Apply", apply_config, color=SUCCESS)
+```
+
+---
+
+### make_listbox
+
+Creates a listbox with implicit scrolling and dark styling.
+
+```python
+def make_listbox(parent, width=70, height=5) -> tk.Listbox
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this listbox.
+</ParamField>
+
+<ParamField path="width" type="int" default="70">
+  Width of the listbox in characters.
+</ParamField>
+
+<ParamField path="height" type="int" default="5">
+  Height of the listbox in lines.
+</ParamField>
+
+**Returns:** `tk.Listbox` with items displayed in ACCENT color on dark background
+
+**Example:**
+```python
+switch_list = make_listbox(frame, width=80, height=10)
+switch_list.insert(tk.END, "Switch-1 (192.168.1.1)")
+```
+
+---
+
+### make_labelframe
+
+Creates a labeled frame container with border.
+
+```python
+def make_labelframe(parent, text) -> ttk.LabelFrame
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this label frame.
+</ParamField>
+
+<ParamField path="text" type="str" required>
+  The title text displayed on the frame border.
+</ParamField>
+
+**Example:**
+```python
+config_frame = make_labelframe(parent, "VLAN Configuration")
+```
+
+---
+
+### make_scrolled_text
+
+Creates a text area with integrated scrollbar.
+
+```python
+def make_scrolled_text(parent, width=88, height=6, fg="#00ff41") -> scrolledtext.ScrolledText
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this text area.
+</ParamField>
+
+<ParamField path="width" type="int" default="88">
+  Width of the text area in characters.
+</ParamField>
+
+<ParamField path="height" type="int" default="6">
+  Height of the text area in lines.
+</ParamField>
+
+<ParamField path="fg" type="str" default="#00ff41">
+  Text color (default is terminal green for console logs).
+</ParamField>
+
+**Example:**
+```python
+log_area = make_scrolled_text(frame, width=100, height=15)
+log_area.insert(tk.END, "[INFO] Connection established\n")
+```
+
+---
+
+### make_title
+
+Creates a large, centered section title.
+
+```python
+def make_title(parent, text)
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this title.
+</ParamField>
+
+<ParamField path="text" type="str" required>
+  The title text to display.
+</ParamField>
+
+**Note:** This function automatically packs the label with vertical padding.
+
+**Example:**
+```python
+make_title(frame, "Network Configuration")
+```
+
+---
+
+### make_scrolled_frame
+
+Creates a scrollable frame container using Canvas and Scrollbar.
+
+```python
+def make_scrolled_frame(parent) -> tk.Frame
+```
+
+<ParamField path="parent" type="tk.Widget" required>
+  The parent widget to contain this scrollable frame.
+</ParamField>
+
+**Returns:** Inner `tk.Frame` where you can place widgets. The frame automatically scrolls when content overflows.
+
+**Features:**
+- Vertical scrolling support
+- Mouse wheel support
+- Auto-adjusts scroll region based on content
+
+**Example:**
+```python
+scrollable = make_scrolled_frame(tab_frame)
+
+# Add many widgets to the scrollable frame
+for i in range(50):
+    make_label(scrollable, f"Item {i}").pack()
+```
+
+## Color Constants
+
+The widget factory uses the following color constants from `constants.py`:
+
+- `BG` - Main background (darkest)
+- `BG2` - Panel background
+- `BG3` - Input field background
+- `ACCENT` - Primary accent (blue)
+- `ACCENT2` - Secondary accent (orange/red)
+- `SUCCESS` - Success color (green)
+- `TEXT` - Primary text color
+- `TEXT2` - Secondary text color
+- `BORDER` - Border color
+
+## Design Philosophy
+
+All widgets follow these principles:
+
+1. **Consistency**: Uniform styling across all UI elements
+2. **Dark Theme**: Low-light friendly color scheme
+3. **Monospace Font**: Consolas font for technical content
+4. **Accessibility**: High contrast colors for readability
+5. **Maintainability**: Single source of truth for styling changes

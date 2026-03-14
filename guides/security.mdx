@@ -1,0 +1,269 @@
+---
+title: Device Security
+description: Configure enable secret, login block-for, and banner MOTD for switch hardening
+---
+
+The **Seguridad** tab (Tab ⑧) configures three essential security mechanisms to harden switch access:
+
+1. **Enable Secret** (MD5 type-5 password)
+2. **Login Block-for** (automatic lockout after failed login attempts)
+3. **Banner MOTD** (legal warning message)
+
+<Info>
+All security commands are applied **at the end** of the deployment process to avoid disrupting the active SSH session.
+</Info>
+
+## Enable Secret (MD5 Type-5)
+
+Sets the privileged EXEC mode password using irreversible MD5 hashing.
+
+### Why Enable Secret?
+
+<Accordion title="enable password vs enable secret">
+  **enable password** (Type 7):
+  - Uses reversible Vigenère cipher
+  - Easily decoded with online tools
+  - Stored as: `enable password 7 08204E0A0756`
+
+  **enable secret** (Type 5):
+  - Uses irreversible MD5 hash
+  - Cannot be decoded (only brute-forced)
+  - Stored as: `enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0`
+
+  **IOS behavior**: If both are configured, `enable secret` takes precedence.
+</Accordion>
+
+### Configuration
+
+<Steps>
+  <Step title="Enter password">
+    ```
+    Contraseña: MyS3cur3P@ssw0rd
+    ```
+
+    The field is masked with asterisks for security.
+  </Step>
+
+  <Step title="Deploy to switches">
+    When you apply the configuration, the tool generates:
+
+    ```cisco
+    enable secret MyS3cur3P@ssw0rd
+    ```
+
+    After the command is sent, the switch stores it hashed:
+    ```cisco
+    enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+**Timing**: The enable secret is applied **after** all other configuration commands to prevent the active SSH session from losing access mid-deployment.
+
+From `core/command_builder.py:262`:
+```python
+# Security commands are added LAST
+sec_cmds = build_security_commands(
+    enable_pw   = enable_pw,
+    attempts    = login_attempts,
+    window      = login_window,
+    block_for   = login_block_for,
+    banner_text = banner_text,
+)
+if sec_cmds:
+    cmds += sec_cmds  # Appended at the end
+```
+</Warning>
+
+## Login Block-for (Auto-Lockout)
+
+Protects against brute-force attacks by blocking VTY/SSH access after repeated failed login attempts.
+
+### How It Works
+
+```cisco
+login block-for <block_seconds> attempts <max_attempts> within <window_seconds>
+login on-failure log
+```
+
+**Parameters**:
+
+| Field | Description | Default |
+|-------|-------------|----------|
+| **Intentos máx** | Failed attempts before lockout | `5` |
+| **Ventana (seg)** | Time window to count attempts | `60` seconds |
+| **Bloquear (seg)** | Lockout duration | `120` seconds |
+
+### Example Scenario
+
+**Configuration**:
+```cisco
+login block-for 120 attempts 5 within 60
+login on-failure log
+```
+
+**Attack timeline**:
+
+1. **0:00** — Attacker attempts SSH login with wrong password (attempt 1)
+2. **0:10** — Wrong password (attempt 2)
+3. **0:20** — Wrong password (attempt 3)
+4. **0:30** — Wrong password (attempt 4)
+5. **0:40** — Wrong password (attempt 5) → **Threshold reached!**
+6. **0:40-2:40** — All VTY lines are **blocked for 120 seconds** (even with correct credentials)
+7. **2:40** — Lockout expires, SSH access is restored
+
+<Check>**Syslog logging**: Every failed attempt is logged for security monitoring</Check>
+
+### IOS Commands Generated
+
+From `ui/tab_security_gre.py:368`:
+
+```python
+if attempts and window and block_for:
+    try:
+        a, w, b = int(attempts), int(window), int(block_for)
+        if a > 0 and w > 0 and b > 0:
+            cmds.append(f"login block-for {b} attempts {a} within {w}")
+            cmds.append("login on-failure log")
+    except ValueError:
+        pass  # Invalid numbers → skip
+```
+
+Result:
+```cisco
+login block-for 120 attempts 5 within 60
+login on-failure log
+```
+
+<Info>
+**IOS 15.x behavior**: The `login on-failure log` command is implicitly enabled in newer IOS versions, but we include it for clarity and compatibility.
+</Info>
+
+## Banner MOTD (Legal Warning)
+
+Displays a message **before** the login prompt on SSH/Telnet/Console connections.
+
+### Purpose
+
+A well-crafted banner serves as:
+
+1. **Legal protection**: Warns unauthorized users that access is monitored and illegal
+2. **Compliance requirement**: Many security frameworks (PCI-DSS, NIST) require login warnings
+3. **Evidence**: In legal cases, the banner proves the user was warned
+
+### Default Banner Template
+
+The tool pre-fills a legal warning in Spanish:
+
+```
+**********************************************************************
+*  ACCESO RESTRINGIDO - Solo personal autorizado                     *
+*  Toda actividad es monitoreada y registrada.                       *
+*  El acceso no autorizado es un delito y sera perseguido por ley.   *
+**********************************************************************
+```
+
+### Customizing the Banner
+
+Edit the text in the **Banner MOTD** text area. 
+
+<Warning>
+**Character restriction**: Do **not** use the `#` symbol in the banner text.
+
+IOS uses `#` as the delimiter:
+```cisco
+banner motd #Your message here#
+```
+
+If your message contains `#`, the tool automatically replaces it with `*`:
+
+```python
+# From ui/tab_security_gre.py:383
+if banner_text:
+    safe_text = banner_text.replace('#', '*')
+    cmds.append(f"banner motd #{safe_text}#")
+```
+</Warning>
+
+### IOS Command Generated
+
+```cisco
+banner motd #**********************************************************************
+*  ACCESO RESTRINGIDO - Solo personal autorizado                     *
+*  Toda actividad es monitoreada y registrada.                       *
+*  El acceso no autorizado es un delito y sera perseguido por ley.   *
+**********************************************************************#
+```
+
+### What Users See
+
+When connecting via SSH:
+
+```bash
+$ ssh admin@192.168.1.10
+
+**********************************************************************
+*  ACCESO RESTRINGIDO - Solo personal autorizado                     *
+*  Toda actividad es monitoreada y registrada.                       *
+*  El acceso no autorizado es un delito y sera perseguido por ley.   *
+**********************************************************************
+
+Password:
+```
+
+## Preview Security Commands
+
+Click **"👁 Ver comandos que se generarán"** to preview the IOS commands without deploying:
+
+```cisco
+enable secret MyS3cur3P@ssw0rd
+login block-for 120 attempts 5 within 60
+login on-failure log
+banner motd #**********************************************************************
+*  ACCESO RESTRINGIDO - Solo personal autorizado                     *
+*  Toda actividad es monitoreada y registrada.                       *
+*  El acceso no autorizado es un delito y sera perseguido por ley.   *
+**********************************************************************#
+```
+
+## Complete Security Hardening Checklist
+
+For production deployments, combine these settings with:
+
+<Check>**SSH version 2**: `ip ssh version 2` (not managed by this tool — configure manually)</Check>
+<Check>**VTY transport SSH only**: `transport input ssh` (protected by tool — never modified)</Check>
+<Check>**Console timeout**: `exec-timeout 5 0` (configure manually)</Check>
+<Check>**Enable secret**: Configured via this tab</Check>
+<Check>**Login block-for**: Configured via this tab</Check>
+<Check>**Banner MOTD**: Configured via this tab</Check>
+
+## Security Commands Are Applied Last
+
+From `core/command_builder.py:262-275`:
+
+```python
+# ── 12. Seguridad: enable secret + login block-for + banner MOTD ─────────
+# Se aplican AL FINAL para no interferir con la sesión SSH activa que
+# está ejecutando estos comandos (el cambio de enable secret es inmediato
+# pero no cierra la sesión en curso).
+sec_cmds = build_security_commands(
+    enable_pw   = enable_pw,
+    attempts    = login_attempts,
+    window      = login_window,
+    block_for   = login_block_for,
+    banner_text = banner_text,
+)
+if sec_cmds:
+    if log_fn:
+        log_fn(f"  [Seguridad] {len(sec_cmds)} comandos de seguridad...")
+    cmds += sec_cmds
+```
+
+This ensures the SSH session remains active while configuring VLANs, routing, and QoS. The enable secret takes effect immediately but doesn't terminate the session in progress.
+
+## Source Code Reference
+
+- **UI**: `ui/tab_security_gre.py:36-139` (`build_tab_security`)
+- **Command generation**: `ui/tab_security_gre.py:329-386` (`build_security_commands`)
+- **Integration**: `core/command_builder.py:262-275`

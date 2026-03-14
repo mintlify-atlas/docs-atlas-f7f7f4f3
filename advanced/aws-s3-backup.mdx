@@ -1,0 +1,330 @@
+---
+title: AWS S3 Backup
+description: Automatically backup switch configurations to AWS S3 with server-side encryption
+icon: cloud
+---
+
+## Overview
+
+SECURE-BRANCH-lac can automatically upload the `running-config` from each switch to an AWS S3 bucket with **SSE-AES256 encryption** at rest. This feature is available in the Backup tab (⑦) of the GUI.
+
+<Info>
+Backup files are stored with metadata headers and organized by switch name and timestamp.
+</Info>
+
+## Prerequisites
+
+### Install boto3
+
+The S3 backup feature requires the `boto3` library:
+
+```bash
+pip install boto3 --break-system-packages
+```
+
+### AWS Credentials
+
+You'll need:
+- **Access Key ID**: Your AWS access key
+- **Secret Access Key**: Your AWS secret key  
+- **Region**: AWS region (e.g., `us-east-1`)
+- **Bucket Name**: An existing S3 bucket
+- **Prefix/Folder**: Optional path prefix (e.g., `backups/switches/`)
+
+<Warning>
+Credentials are **NOT saved to disk** or exported in JSON files for security.
+</Warning>
+
+## S3 Object Structure
+
+Backup files are stored with the following key structure:
+
+```
+<prefix>/<switch-name>/<YYYY-MM-DD_HH-MM-SS>.txt
+```
+
+**Example:**
+```
+backups/switches/SW-CDMX/2025-04-10_14-30-00.txt
+```
+
+### File Format
+
+Each backup file includes a metadata header followed by the complete running-config:
+
+```text
+# Backup generado por Configurador IOSvL2
+# Sucursal : SW-CDMX  (192.168.1.10)
+# Fecha    : 2025-04-10 14:30:00
+# Bucket   : s3://mi-bucket-backups/backups/switches/SW-CDMX/2025-04-10_14-30-00.txt
+############################################################
+
+Building configuration...
+
+Current configuration : 4521 bytes
+!
+version 15.2
+...
+```
+
+## Configuration
+
+### UI Configuration
+
+In the **Backup** tab (⑦), enter your AWS credentials:
+
+1. **Access Key ID**: Your AWS access key
+2. **Secret Access Key**: Will be masked with `*`
+3. **Región AWS**: e.g., `us-east-1` (default)
+4. **Bucket S3**: e.g., `mi-bucket-backups` (default)
+5. **Prefijo/carpeta**: e.g., `backups/switches/` (default)
+
+### Verify Credentials
+
+Before uploading, test your credentials using the **"🔍 Verificar credenciales S3"** button. This performs a `head_bucket` operation (zero cost) to validate access.
+
+```python
+# From source/ui/tab_exec_backup.py:550-571
+def verify_s3_credentials(app):
+    try:
+        client, bucket = _get_s3_client(app)
+        # head_bucket: verifica que el bucket existe y que tenemos acceso.
+        # No descarga ni sube datos; costo AWS: $0.
+        client.head_bucket(Bucket=bucket)
+        messagebox.showinfo(
+            "S3 OK ✔",
+            f"Conexión exitosa al bucket:\n  s3://{bucket}\n\n"
+            "Las credenciales son válidas."
+        )
+    except ImportError as e:
+        messagebox.showerror("boto3 no instalado", str(e))
+    except ValueError as e:
+        messagebox.showwarning("Campos incompletos", str(e))
+    except Exception as e:
+        messagebox.showerror("Error S3", f"No se pudo conectar al bucket:\n{e}")
+```
+
+## Uploading Backups
+
+### From the GUI
+
+1. Go to **Pestaña ①** (Sucursales) and select one or more switches
+2. Navigate to **Pestaña ⑦** (Backup)
+3. Configure AWS credentials if not already done
+4. Click **"☁ Subir a S3 (sucursales seleccionadas)"**
+
+The tool will:
+- Connect to each switch via SSH
+- Execute `show running-config`
+- Generate metadata header
+- Upload to S3 with AES256 encryption
+
+### Upload Process
+
+The backup process is implemented in `source/ui/tab_exec_backup.py`:
+
+```python
+# From source/ui/tab_exec_backup.py:574-652
+def backup_to_s3(app):
+    # ... validation code ...
+    
+    for sw in targets:
+        sw_name = sw['name']
+        try:
+            # ── 1. Obtener running-config vía SSH ─────────────────────────────
+            raw = fetch_running_config(sw)
+
+            # ── 2. Construir clave S3 ─────────────────────────────────────────
+            safe_name = sw_name.replace(" ", "_")
+            s3_key    = f"{prefix}/{safe_name}/{timestamp}.txt"
+
+            # ── 3. Encabezado con metadatos ───────────────────────────────────
+            header = (
+                f"# Backup generado por Configurador IOSvL2\n"
+                f"# Sucursal : {sw_name}  ({sw['ip']})\n"
+                f"# Fecha    : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                f"# Bucket   : s3://{bucket}/{s3_key}\n"
+                f"{'#'*60}\n\n"
+            )
+            content = (header + raw).encode("utf-8")
+
+            # ── 4. Subir a S3 ─────────────────────────────────────────────────
+            client.put_object(
+                Bucket               = bucket,
+                Key                  = s3_key,
+                Body                 = content,
+                ContentType          = "text/plain; charset=utf-8",
+                ServerSideEncryption = "AES256",  # cifrado en reposo (SSE-S3)
+            )
+```
+
+## Security Features
+
+### Server-Side Encryption
+
+All backups are automatically encrypted at rest using **SSE-AES256** (Server-Side Encryption with S3-managed keys):
+
+```python
+ServerSideEncryption = "AES256"
+```
+
+This ensures that:
+- Files are encrypted in the S3 bucket
+- Encryption keys are managed by AWS
+- No additional configuration required
+- Compliant with most security policies
+
+### Credential Handling
+
+<Check>
+- Credentials are **never saved to disk**
+- **Not included** in JSON exports from the app
+- Only stored in memory during the session
+- Must be re-entered each time you launch the app
+</Check>
+
+## Programmatic Usage
+
+You can use the S3 backup functionality from your own scripts:
+
+```python
+from core.connector import fetch_running_config
+import boto3
+from datetime import datetime
+
+# Define switch credentials
+switch = {
+    'name': 'SW-CDMX',
+    'ip': '192.168.1.10',
+    'user': 'admin',
+    'pass': 'password',
+    'secret': 'enable_password'
+}
+
+# Fetch running-config
+running_config = fetch_running_config(switch)
+
+# Configure S3 client
+s3_client = boto3.client(
+    's3',
+    region_name='us-east-1',
+    aws_access_key_id='YOUR_ACCESS_KEY',
+    aws_secret_access_key='YOUR_SECRET_KEY'
+)
+
+# Upload to S3
+timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+s3_key = f"backups/switches/{switch['name']}/{timestamp}.txt"
+
+header = f"""# Backup generado por script
+# Sucursal : {switch['name']}  ({switch['ip']})
+# Fecha    : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+############################################################
+
+"""
+
+s3_client.put_object(
+    Bucket='mi-bucket-backups',
+    Key=s3_key,
+    Body=(header + running_config).encode('utf-8'),
+    ContentType='text/plain; charset=utf-8',
+    ServerSideEncryption='AES256'
+)
+
+print(f"Backup uploaded to s3://mi-bucket-backups/{s3_key}")
+```
+
+## Troubleshooting
+
+### boto3 Not Found
+
+**Error:**
+```
+boto3 no está instalado.
+```
+
+**Solution:**
+```bash
+pip install boto3 --break-system-packages
+```
+
+### Authentication Failed
+
+**Error:**
+```
+No se pudo conectar al bucket: An error occurred (InvalidAccessKeyId)
+```
+
+**Solutions:**
+- Verify Access Key ID is correct
+- Verify Secret Access Key is correct
+- Check that the IAM user has `s3:PutObject` and `s3:HeadBucket` permissions
+
+### Bucket Not Found
+
+**Error:**
+```
+No se pudo conectar al bucket: An error occurred (NoSuchBucket)
+```
+
+**Solutions:**
+- Verify the bucket name is correct
+- Ensure the bucket exists in the specified region
+- Check region configuration matches the bucket's region
+
+### Permission Denied
+
+**Error:**
+```
+An error occurred (AccessDenied) when calling the PutObject operation
+```
+
+**Solution:**
+Ensure your IAM user/role has the following permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:HeadBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::mi-bucket-backups",
+        "arn:aws:s3:::mi-bucket-backups/*"
+      ]
+    }
+  ]
+}
+```
+
+## Best Practices
+
+<CardGroup cols={2}>
+  <Card title="Regular Backups" icon="calendar">
+    Schedule backups before and after major configuration changes
+  </Card>
+  <Card title="Bucket Lifecycle" icon="recycle">
+    Configure S3 lifecycle policies to transition old backups to Glacier or delete after retention period
+  </Card>
+  <Card title="Versioning" icon="code-branch">
+    Enable S3 bucket versioning to keep multiple versions of each backup
+  </Card>
+  <Card title="Access Logs" icon="list">
+    Enable S3 access logging to audit who accessed backup files
+  </Card>
+</CardGroup>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Automation" icon="robot" href="/advanced/automation">
+    Use S3 backups in automated scripts
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/advanced/troubleshooting">
+    Common SSH and connection issues
+  </Card>
+</CardGroup>

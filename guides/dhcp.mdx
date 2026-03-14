@@ -1,0 +1,192 @@
+---
+title: DHCP Pool Configuration
+description: Define DHCP pools for automatic IP assignment to VLANs on Layer 3 switches
+---
+
+The **DHCP** tab (Tab ②) allows you to define IP pools that will be assigned to VLANs. Each pool represents a subnet with a gateway IP that the switch will use for the SVI (Switch Virtual Interface).
+
+<Warning>
+**Layer 3 switches only**: DHCP pools are configured on the switch itself.
+
+**Layer 2 switches**: DHCP must be handled by an upstream router (R1) using router-on-a-stick. The tool will skip DHCP pool creation for L2 switches.
+</Warning>
+
+## DHCP Pool Structure
+
+Each pool defines:
+
+| Field | Description | Example |
+|-------|-------------|----------|
+| **Nombre del Pool** | Unique identifier for the pool | `POOL_VLAN10` |
+| **Red** | Network address (base IP) | `192.168.10.0` |
+| **Máscara** | Subnet mask | `255.255.255.0` |
+| **Gateway / IP SVI** | Default gateway (excluded from pool) | `192.168.10.1` |
+
+## Adding a DHCP Pool
+
+<Steps>
+  <Step title="Enter pool details">
+    Fill in the four fields:
+
+    ```
+    Nombre del Pool:       POOL_VLAN10
+    Red (ej.192.168.10.0): 192.168.10.0
+    Máscara:               255.255.255.0
+    Gateway / IP SVI:      192.168.10.1
+    ```
+  </Step>
+
+  <Step title="Click 'Agregar Pool'">
+    The pool appears in the list:
+
+    ```
+    POOL_VLAN10        192.168.10.0        255.255.255.0      GW:192.168.10.1
+    ```
+  </Step>
+
+  <Step title="Link to VLANs (Tab ③)">
+    In the **VLANs y Puertos** tab, you can assign this pool to a VLAN. The switch will:
+    - Create the DHCP pool on the switch
+    - Assign the gateway IP (`192.168.10.1`) to the SVI for that VLAN
+    - Exclude the gateway from the DHCP range
+  </Step>
+</Steps>
+
+## IOS Commands Generated
+
+When you apply the configuration, the tool generates the following IOS commands for each pool:
+
+```cisco
+ip dhcp excluded-address 192.168.10.1
+ip dhcp pool POOL_VLAN10
+ network 192.168.10.0 255.255.255.0
+ default-router 192.168.10.1
+ dns-server 8.8.8.8
+exit
+```
+
+<Info>
+The gateway IP is **automatically excluded** from the DHCP range to prevent IP conflicts with the SVI.
+</Info>
+
+### Why DNS 8.8.8.8?
+
+The tool uses Google's public DNS (`8.8.8.8`) by default. Clients will receive:
+- An IP from the pool range (e.g., `192.168.10.2` to `192.168.10.254`)
+- The gateway IP as default route (`192.168.10.1`)
+- `8.8.8.8` as DNS server
+
+You can modify this in the source code at `core/command_builder.py:126` if you need a different DNS server.
+
+## Linking Pools to VLANs
+
+DHCP pools are referenced by **index** in the VLAN configuration tab:
+
+1. **Tab ②**: Create pools `POOL_VLAN10`, `POOL_VLAN20`, `POOL_VLAN30`
+2. **Tab ③**: When creating VLAN 10, select "Pool 0: POOL_VLAN10" from the dropdown
+3. **Deploy**: The tool will:
+   - Create `ip dhcp pool POOL_VLAN10` on the switch
+   - Assign `192.168.10.1/24` to `interface vlan 10`
+
+## Example: Multi-VLAN DHCP Setup
+
+For a branch with three departments:
+
+```
+# Guest Network
+Nombre:   POOL_GUEST
+Red:      10.10.10.0
+Máscara:  255.255.255.0
+Gateway:  10.10.10.1
+
+# Employee Network
+Nombre:   POOL_EMPLOYEES
+Red:      10.20.20.0
+Máscara:  255.255.255.0
+Gateway:  10.20.20.1
+
+# VoIP Network
+Nombre:   POOL_VOIP
+Red:      10.30.30.0
+Máscara:  255.255.255.128
+Gateway:  10.30.30.1
+```
+
+The resulting IOS configuration:
+
+```cisco
+ip dhcp excluded-address 10.10.10.1
+ip dhcp excluded-address 10.20.20.1
+ip dhcp excluded-address 10.30.30.1
+
+ip dhcp pool POOL_GUEST
+ network 10.10.10.0 255.255.255.0
+ default-router 10.10.10.1
+ dns-server 8.8.8.8
+exit
+
+ip dhcp pool POOL_EMPLOYEES
+ network 10.20.20.0 255.255.255.0
+ default-router 10.20.20.1
+ dns-server 8.8.8.8
+exit
+
+ip dhcp pool POOL_VOIP
+ network 10.30.30.0 255.255.255.128
+ default-router 10.30.30.1
+ dns-server 8.8.8.8
+exit
+```
+
+## Removing a Pool
+
+Select a pool from the list and click **"✕ Eliminar seleccionado"**. 
+
+<Warning>
+If a VLAN is already linked to this pool, you must:
+1. Remove the VLAN association first (Tab ③)
+2. Then delete the pool
+
+Otherwise, the VLAN will reference a non-existent pool index.
+</Warning>
+
+## Layer 2 Switch Behavior
+
+When deploying to a Layer 2 switch:
+
+```python
+# From core/command_builder.py:118
+if is_l3:
+    for pool in dhcp_pools:
+        cmds.append(f"ip dhcp excluded-address {pool['gw']}")
+        cmds += [
+            f"ip dhcp pool {pool['name']}",
+            f"network {pool['net']} {pool['mask']}",
+            f"default-router {pool['gw']}",
+            "dns-server 8.8.8.8",
+            "exit"
+        ]
+# If is_l3 == False, DHCP commands are completely skipped
+```
+
+The pools are stored in memory but **not sent** to the switch. You must configure DHCP on the upstream router (R1) manually.
+
+## Refreshing Pool List in VLANs Tab
+
+If you add pools **after** opening the VLANs tab, click the **"↻"** button next to the pool dropdown to refresh the available options.
+
+```python
+# From ui/tab_vlan.py:138
+def _refresh_dhcp_combo(app):
+    """Reload pool dropdown with current pools."""
+    opts = get_dhcp_options(app)
+    app.v_dhcp_combo['values'] = opts
+    if app.dhcp_pools:
+        app.v_dhcp_combo.current(0)
+```
+
+## Source Code Reference
+
+- **UI**: `ui/tabs_sw_dhcp.py:171-244` (`build_tab_dhcp`)
+- **Command generation**: `core/command_builder.py:115-127`
+- **Pool retrieval**: `ui/tabs_sw_dhcp.py:238-243` (`get_dhcp_options`)

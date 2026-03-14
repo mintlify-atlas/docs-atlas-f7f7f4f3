@@ -1,0 +1,698 @@
+---
+title: 9-Tab Workflow
+description: Complete guide to the configuration process from branches to backup
+icon: 'diagram-project'
+---
+
+SECURE-BRANCH-lac uses a 9-tab workflow that guides you through configuring multiple switches step by step. Each tab builds on the previous one, culminating in automated deployment and backup.
+
+## Workflow Overview
+
+```mermaid
+flowchart LR
+    A[① Branches] --> B[② DHCP]
+    B --> C[③ VLANs]
+    C --> D[④ Routing]
+    D --> E[⑤ QoS]
+    E --> F[⑥ Execute]
+    F --> G[⑦ Backup]
+    
+    H[⑧ Security] -.Optional.-> F
+    I[⑨ GRE/IPsec] -.Optional.-> F
+    
+    style F fill:#3fb950
+    style G fill:#58a6ff
+```
+
+<Info>
+Tabs ①-⑥ are the core workflow. Tabs ⑦-⑨ provide additional features (backup, security, tunnels) that can be configured independently.
+</Info>
+
+## Tab ① Branches
+
+**Purpose**: Define which switches the tool will configure
+
+### Features
+
+- Add switches with IP, username, password, and enable secret
+- Test SSH connection before deployment
+- Automatic Layer 2/Layer 3 detection
+- Edit or delete switch entries
+
+### Example Configuration
+
+| Name | IP Address | User | Password | Enable Secret |
+|------|------------|------|----------|---------------|
+| SW-CDMX | 192.168.1.10 | admin | cisco123 | class |
+| SW-GDL | 192.168.1.20 | admin | cisco123 | class |
+| SW-MTY | 192.168.1.30 | admin | cisco123 | class |
+
+### Test Connection Output
+
+```text
+✔ Connected: 'SW-CDMX'
+Layer 3 detected
+Cisco IOS Software, vios_l2 Software (vios_l2-ADVENTERPRISEK9-M)
+```
+
+<Note>
+Always test connections before deployment to catch credential issues early.
+</Note>
+
+## Tab ② DHCP
+
+**Purpose**: Define DHCP pools that will be assigned to VLANs
+
+### Features
+
+- Create named DHCP pools
+- Specify network, mask, and gateway for each pool
+- DNS server defaults to 8.8.8.8 (Google)
+- Gateway IP is automatically excluded from DHCP range
+
+### Example Configuration
+
+| Pool Name | Network | Mask | Gateway |
+|-----------|---------|------|----------|
+| VLAN10_POOL | 192.168.10.0 | 255.255.255.0 | 192.168.10.1 |
+| VLAN20_POOL | 192.168.20.0 | 255.255.255.0 | 192.168.20.1 |
+| VLAN30_POOL | 192.168.30.0 | 255.255.255.0 | 192.168.30.1 |
+
+### Generated Commands (Layer 3)
+
+```cisco
+ip dhcp excluded-address 192.168.10.1
+ip dhcp pool VLAN10_POOL
+ network 192.168.10.0 255.255.255.0
+ default-router 192.168.10.1
+ dns-server 8.8.8.8
+ exit
+```
+
+<Warning>
+DHCP pools are only deployed to Layer 3 switches. Layer 2 switches rely on external DHCP servers (typically the router).
+</Warning>
+
+## Tab ③ VLANs and Ports
+
+**Purpose**: Create VLANs and assign switch ports
+
+### Features
+
+- Create VLANs with ID and name
+- Assign ports in access or trunk mode
+- Link VLAN to DHCP pool (for Layer 3)
+- Configure security ACLs:
+  - Block social media (Facebook, Twitter)
+  - Custom ACL rules
+
+### Example Configuration
+
+| VLAN ID | Name | Ports | Mode | DHCP Pool | Block Social | Custom ACL |
+|---------|------|-------|------|-----------|--------------|------------|
+| 10 | DATA | Gi0/1-5 | access | VLAN10_POOL | ✓ | — |
+| 20 | VOICE | Gi0/6-10 | access | VLAN20_POOL | ✗ | permit tcp any any eq 5060 |
+| 99 | TRUNK | Gi0/24 | trunk | — | ✗ | — |
+
+### Port Expansion
+
+The tool automatically expands port notation:
+
+```python command_builder.py:19-50
+def expand_ports(ports_str: str) -> str:
+    """
+    Normalizes interface names to full form expected by IOS 15.x.
+    
+    Accepts short or long notation:
+      - "Gi0/1-3"     → "GigabitEthernet0/1-3"
+      - "Gi0/1,Gi0/3" → "GigabitEthernet0/1, GigabitEthernet0/3"
+      - "Fa0/2"       → "FastEthernet0/2"
+    """
+```
+
+### Generated Commands
+
+<CodeGroup>
+```cisco VLAN Creation
+vlan 10
+name DATA
+exit
+```
+
+```cisco Access Port Assignment
+interface range GigabitEthernet0/1-5
+switchport mode access
+switchport access vlan 10
+spanning-tree portfast
+no shutdown
+exit
+```
+
+```cisco Trunk Port Assignment
+interface GigabitEthernet0/24
+switchport trunk encapsulation dot1q
+switchport mode trunk
+switchport trunk allowed vlan add 99
+no shutdown
+exit
+```
+
+```cisco Security ACL (Layer 3)
+ip access-list extended SEGURIDAD_VLAN_10
+deny tcp any host 157.240.22.35 eq 443
+deny tcp any host 104.244.42.1  eq 443
+permit ip any any
+exit
+
+interface vlan 10
+ip address 192.168.10.1 255.255.255.0
+ip access-group SEGURIDAD_VLAN_10 in
+no shutdown
+exit
+```
+</CodeGroup>
+
+<Info>
+The uplink interface (`GigabitEthernet0/0`) is never modified, preventing accidental loss of management access.
+</Info>
+
+## Tab ④ Routing
+
+**Purpose**: Configure static routes and OSPF
+
+### Features
+
+- Enable/disable `ip routing` (Layer 3 only)
+- Add static routes (including default route to internet)
+- Configure OSPF process ID and networks
+- Wildcard mask calculator for OSPF networks
+
+### Example Configuration
+
+#### Static Routes
+
+| Destination | Mask | Next Hop | Description |
+|-------------|------|----------|-------------|
+| 0.0.0.0 | 0.0.0.0 | 10.0.0.1 | Default route to R1 |
+| 192.168.100.0 | 255.255.255.0 | 10.0.0.5 | Route to another branch |
+
+#### OSPF Networks
+
+| Network | Wildcard | Area |
+|---------|----------|------|
+| 192.168.10.0 | 0.0.0.255 | 0 |
+| 192.168.20.0 | 0.0.0.255 | 0 |
+| 10.0.0.0 | 0.0.0.3 | 0 |
+
+### Generated Commands
+
+```cisco
+ip routing
+service dhcp
+
+ip route 0.0.0.0 0.0.0.0 10.0.0.1
+ip route 192.168.100.0 255.255.255.0 10.0.0.5
+
+router ospf 1
+network 192.168.10.0 0.0.0.255 area 0
+network 192.168.20.0 0.0.0.255 area 0
+network 10.0.0.0 0.0.0.3 area 0
+exit
+```
+
+<Warning>
+OSPF network statements must use wildcard masks, not subnet masks. Use the calculator in the UI or invert the mask bits manually.
+</Warning>
+
+## Tab ⑤ QoS MQC
+
+**Purpose**: Configure Quality of Service using Modular QoS CLI
+
+### Features
+
+- Create class-maps (match traffic by DSCP, IP, or ACL)
+- Define policy-map with actions:
+  - `priority` — High-priority queue (voice/video)
+  - `bandwidth` — Minimum bandwidth guarantee
+  - `police` — Rate limiting
+  - `shape` — Traffic shaping
+  - `set dscp` — DSCP remarking
+- Apply service-policy to interfaces (input/output)
+- DSCP presets for common traffic types
+
+### Example Configuration
+
+#### Class-Maps
+
+| Name | Match Type | Criteria | Value |
+|------|------------|----------|-------|
+| VOICE | match-all | ip dscp | ef |
+| VIDEO | match-all | ip dscp | af41 |
+| BULK | match-all | ip dscp | cs1 |
+
+#### Policy-Map: QOS_BRANCH
+
+| Class | Action | Value |
+|-------|--------|-------|
+| VOICE | priority | 512 |
+| VIDEO | bandwidth | 2048 |
+| BULK | police rate | 1000000 bps |
+
+#### Service-Policy
+
+| Interface | Direction | Policy |
+|-----------|-----------|--------|
+| GigabitEthernet0/1 | output | QOS_BRANCH |
+
+### Generated Commands
+
+```cisco
+class-map match-all VOICE
+match ip dscp ef
+exit
+
+class-map match-all VIDEO
+match ip dscp af41
+exit
+
+class-map match-all BULK
+match ip dscp cs1
+exit
+
+policy-map QOS_BRANCH
+class VOICE
+  priority 512
+  exit
+class VIDEO
+  bandwidth 2048
+  exit
+class BULK
+  police rate 1000000 bps
+  exit
+exit
+
+interface GigabitEthernet0/1
+service-policy output QOS_BRANCH
+exit
+```
+
+<Note>
+QoS is never applied to the uplink interface (`GigabitEthernet0/0`) to avoid interfering with management traffic.
+</Note>
+
+## Tab ⑥ Execution
+
+**Purpose**: Deploy configuration to selected switches
+
+### Features
+
+- Select which switches to configure (checkboxes)
+- Optional: Clean previous configuration before deploying
+- Real-time log of SSH commands and responses
+- Progress indicator for multi-switch deployments
+- Error handling with detailed messages
+
+### Execution Flow
+
+```python connector.py:129-215
+def run_on_switch(sw: dict, config_params: dict, do_clean: bool = False, log_fn=None) -> bool:
+    """
+    Connects to a switch and applies full configuration.
+    
+    Flow:
+      1. Connect via SSH and enter enable mode.
+      2. Detect if Layer 2 or Layer 3.
+      3. Optional: Clean previous config (without touching SSH/remote access).
+      4. Generate and send configuration commands.
+      5. Save config (write memory / copy run start).
+      6. Disconnect.
+    """
+```
+
+### Example Log Output
+
+```text
+────────────────────────────────────────────────────────
+  Branch: SW-CDMX  |  192.168.1.10
+────────────────────────────────────────────────────────
+  ✔ Connected: 'SW-CDMX'  |  Layer 3
+  [Cleanup] 15 commands...
+  [1/15] no ip dhcp pool VLAN10_POOL
+  [2/15] no vlan 10
+  ...
+  [Cleanup] ✔
+  [Config] Sending 47 commands...
+  [1/47] ip routing
+  [2/47] service dhcp
+  [3/47] ip dhcp excluded-address 192.168.10.1
+  ...
+  [Security] 3 security commands...
+  [GRE/IPsec] 12 tunnel commands...
+  ✔ SW-CDMX — SAVED SUCCESSFULLY
+```
+
+<Warning>
+Cleanup only removes configuration created by this tool. SSH credentials, the uplink interface, and manually configured routes/OSPF networks are protected.
+</Warning>
+
+## Tab ⑦ Backup
+
+**Purpose**: Export, import, and backup configurations
+
+### Features
+
+#### Local Operations
+
+- **Export to JSON**: Save all configuration (switches, VLANs, DHCP, QoS, etc.) to a file
+- **Import from JSON**: Load previously saved configuration
+- **Download running-config**: Retrieve current config from selected switches
+
+#### AWS S3 Backup
+
+- Upload running-config to S3 bucket
+- Automatic encryption with SSE-AES256
+- Organized by branch name and timestamp
+- Credentials verification before upload
+
+### S3 Backup Configuration
+
+| Field | Example | Description |
+|-------|---------|-------------|
+| Access Key ID | AKIAIOSFODNN7EXAMPLE | AWS IAM access key |
+| Secret Access Key | wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY | AWS IAM secret |
+| Region | us-east-1 | AWS region hosting the bucket |
+| Bucket | switch-backups | S3 bucket name |
+| Prefix | backups/switches/ | Folder path in bucket |
+
+### S3 Object Path
+
+```text
+<prefix>/<branch-name>/<YYYY-MM-DD_HH-MM-SS>.txt
+
+Example:
+backups/switches/SW-CDMX/2026-03-14_09-30-00.txt
+```
+
+### Backup File Format
+
+```text
+────────────────────────────────────────────────────────
+Backup Metadata
+────────────────────────────────────────────────────────
+Branch       : SW-CDMX
+IP Address   : 192.168.1.10
+Timestamp    : 2026-03-14 09:30:00
+S3 Path      : backups/switches/SW-CDMX/2026-03-14_09-30-00.txt
+────────────────────────────────────────────────────────
+
+Building configuration...
+
+Current configuration : 4521 bytes
+!
+version 15.2
+...
+```
+
+<Info>
+S3 credentials are never saved to disk or included in JSON exports for security.
+</Info>
+
+## Tab ⑧ Security
+
+**Purpose**: Harden switch access (optional)
+
+### Features
+
+#### Enable Secret (MD5 Type-5)
+
+- Replaces `enable password` with irreversible MD5 hash
+- More secure than Type-7 encryption
+
+```cisco
+enable secret MySecurePassword123
+```
+
+#### Login Block-for
+
+- Locks out attackers after failed login attempts
+- Configurable attempts, time window, and lockout duration
+
+```cisco
+login block-for 120 attempts 5 within 60
+login on-failure log
+```
+
+**Translation**: Block access for 120 seconds if 5 failed attempts occur within 60 seconds, and log the event.
+
+#### Banner MOTD
+
+- Message displayed before login (legal warning)
+- Automatically escapes delimiter characters
+
+```cisco
+banner motd #
+***********************************************
+  UNAUTHORIZED ACCESS PROHIBITED
+  All access is logged and monitored.
+***********************************************
+#
+```
+
+<Warning>
+Enable secret is applied at the END of deployment to avoid closing the active SSH session during configuration.
+</Warning>
+
+## Tab ⑨ GRE over IPsec
+
+**Purpose**: Configure encrypted tunnels between branches (optional)
+
+### Features
+
+- GRE tunnel for multicast/broadcast (OSPF, EIGRP)
+- IPsec encryption with IKEv1 + ESP-AES-256
+- Compatible with IOSvL2 15.2 (DH group 2 maximum)
+- Tunnel IP addressing and routing
+
+### Why GRE + IPsec?
+
+<AccordionGroup>
+  <Accordion title="Why not IPsec alone?">
+    IPsec cannot transport multicast/broadcast traffic, which is required for dynamic routing protocols like OSPF and EIGRP. GRE creates a point-to-point tunnel that allows this traffic, and IPsec then encrypts the entire GRE tunnel.
+  </Accordion>
+  <Accordion title="Why DH group 2?">
+    IOSvL2 15.2 firmware has limited cryptographic support. DH group 2 (1024-bit) is the highest supported. Production environments should use DH group 14+ if available.
+  </Accordion>
+</AccordionGroup>
+
+### Example Configuration
+
+| Parameter | Value |
+|-----------|-------|
+| Tunnel Source | GigabitEthernet0/0 |
+| Tunnel Destination | 203.0.113.10 |
+| Tunnel IP (local) | 172.16.0.1 |
+| Tunnel IP (remote) | 172.16.0.2 |
+| Tunnel Mask | 255.255.255.252 |
+| Pre-Shared Key | MySecurePSK123! |
+
+### Generated Commands
+
+```cisco
+crypto isakmp policy 10
+encryption aes 256
+hash sha256
+authentication pre-share
+group 2
+lifetime 86400
+exit
+
+crypto isakmp key MySecurePSK123! address 203.0.113.10
+
+crypto ipsec transform-set GRE-TSET esp-aes 256 esp-sha-hmac
+mode transport
+exit
+
+crypto map GRE-CMAP 10 ipsec-isakmp
+set peer 203.0.113.10
+set transform-set GRE-TSET
+match address GRE-ACL
+exit
+
+ip access-list extended GRE-ACL
+permit gre host <source-ip> host 203.0.113.10
+exit
+
+interface Tunnel0
+ip address 172.16.0.1 255.255.255.252
+tunnel source GigabitEthernet0/0
+tunnel destination 203.0.113.10
+tunnel mode gre ip
+exit
+
+interface GigabitEthernet0/0
+crypto map GRE-CMAP
+exit
+```
+
+<Note>
+Tunnels are configured after routes so the system can resolve the tunnel source interface correctly.
+</Note>
+
+## Complete Workflow Example
+
+### Scenario: Configure 3 Branch Switches
+
+**Goal**: Deploy VLANs 10 (DATA) and 20 (VOICE) to three Layer 3 switches with OSPF routing.
+
+<Steps>
+  <Step title="Tab ① — Add Switches">
+    Add SW-CDMX (192.168.1.10), SW-GDL (192.168.1.20), SW-MTY (192.168.1.30)
+    
+    Test connections to verify Layer 3 detection
+  </Step>
+  
+  <Step title="Tab ② — Create DHCP Pools">
+    - VLAN10_POOL: 192.168.10.0/24, GW 192.168.10.1
+    - VLAN20_POOL: 192.168.20.0/24, GW 192.168.20.1
+  </Step>
+  
+  <Step title="Tab ③ — Configure VLANs">
+    - VLAN 10 (DATA): Gi0/1-10, link to VLAN10_POOL, block social media
+    - VLAN 20 (VOICE): Gi0/11-20, link to VLAN20_POOL
+  </Step>
+  
+  <Step title="Tab ④ — Set Up Routing">
+    - Enable ip routing
+    - Default route: 0.0.0.0/0 → 10.0.0.1
+    - OSPF process 1: advertise 192.168.10.0/24, 192.168.20.0/24, 10.0.0.0/30
+  </Step>
+  
+  <Step title="Tab ⑤ — Configure QoS (Optional)">
+    - Class VOICE: match dscp ef, priority 512
+    - Apply to Gi0/11-20 output
+  </Step>
+  
+  <Step title="Tab ⑥ — Deploy">
+    Select all three switches, enable cleanup, click Deploy
+    
+    Monitor log for success messages
+  </Step>
+  
+  <Step title="Tab ⑦ — Backup to S3">
+    Configure AWS credentials, select all switches, upload to S3
+    
+    Verify files in S3 console: `backups/switches/SW-CDMX/2026-03-14_10-15-00.txt`
+  </Step>
+</Steps>
+
+## Protection Mechanisms
+
+The workflow includes several automatic protections:
+
+<CardGroup cols={2}>
+  <Card title="Uplink Protection" icon="shield-halved">
+    `GigabitEthernet0/0` is never modified (management access)
+  </Card>
+  <Card title="Layer Detection" icon="magnifying-glass">
+    Automatic L2/L3 detection prevents invalid commands
+  </Card>
+  <Card title="Selective Cleanup" icon="broom">
+    Only removes tool-created config, preserves SSH and manual routes
+  </Card>
+  <Card title="Enable Secret Last" icon="key">
+    Applied at the end to avoid closing active SSH session
+  </Card>
+  <Card title="Adaptive Delays" icon="clock">
+    Routing commands get 6s delay vs 2s for others
+  </Card>
+  <Card title="Error Recovery" icon="life-ring">
+    Per-command error handling prevents cascade failures
+  </Card>
+</CardGroup>
+
+## Command Execution Order
+
+Commands are sent in a specific order to satisfy dependencies:
+
+```text
+1. ip routing, service dhcp          ← Enable routing (L3 only)
+2. DHCP pools                         ← Before SVIs need gateway IPs
+3. VLANs                              ← Before ports can be assigned
+4. Port assignments                   ← After VLANs exist
+5. ACLs                               ← Before applying to SVIs
+6. SVIs with IP addresses             ← After VLANs and ACLs exist
+7. Static routes                      ← After SVIs are up
+8. OSPF networks                      ← After SVIs and routes exist
+9. QoS class-maps                     ← Before policy-maps reference them
+10. QoS policy-maps                   ← Before service-policies apply them
+11. QoS service-policies              ← After policy-maps exist
+12. Security (enable secret, banner)  ← At the end (session safety)
+13. GRE/IPsec tunnels                 ← After routes (interface resolution)
+```
+
+<Info>
+This order is enforced by `command_builder.py` and cannot be changed from the UI.
+</Info>
+
+## Best Practices
+
+### Before Deployment
+
+- Test connections to all switches (Tab ①)
+- Verify Layer 2/Layer 3 detection results
+- Export current config to JSON (Tab ⑦) as rollback backup
+- Review generated command count in execution log
+
+### During Deployment
+
+- Monitor real-time log for errors
+- Don't close the application until all switches complete
+- Watch for authentication or timeout errors
+
+### After Deployment
+
+- Download running-config from switches (Tab ⑦)
+- Upload backups to S3 for disaster recovery
+- Verify VLAN and routing functionality
+- Test QoS policies with traffic generators
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Commands timing out">
+    Increase `global_delay_factor` in `connector.py:44` from 2 to 4. OSPF/routing commands may need more time on slower hardware.
+  </Accordion>
+  
+  <Accordion title="Layer 3 features not deploying">
+    Check execution log for "L2 switch detected" message. Verify the switch actually has `ip routing` capability with `show version`.
+  </Accordion>
+  
+  <Accordion title="ACLs not blocking traffic">
+    ACLs are only applied to SVIs on Layer 3 switches. Layer 2 switches create the ACLs but don't use them.
+  </Accordion>
+  
+  <Accordion title="QoS not working">
+    Verify class-map match criteria with `show class-map`. Check if traffic is actually marked with the expected DSCP value.
+  </Accordion>
+  
+  <Accordion title="Cleanup deleting manual config">
+    Cleanup only removes tool-created items. If manual config is deleted, it may have the same names (e.g., `SEGURIDAD_VLAN_10`). Rename manual configs to avoid conflicts.
+  </Accordion>
+</AccordionGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="cube" href="/concepts/architecture">
+    Understand the modular code structure
+  </Card>
+  <Card title="Layer 2 vs Layer 3" icon="layer-group" href="/concepts/layer2-vs-layer3">
+    Learn how automatic detection works
+  </Card>
+  <Card title="Getting Started" icon="rocket" href="/installation">
+    Install and run the tool
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/command-builder">
+    Explore the Python API
+  </Card>
+</CardGroup>

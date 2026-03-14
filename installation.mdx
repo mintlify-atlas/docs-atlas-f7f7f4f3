@@ -1,0 +1,311 @@
+---
+title: Installation
+description: Set up Python environment and dependencies for SECURE-BRANCH-lac
+---
+
+## Prerequisites
+
+<CardGroup cols={2}>
+  <Card title="Python 3.x" icon="python">
+    Python 3.7 or higher with standard library (includes `tkinter`)
+  </Card>
+  <Card title="SSH Access" icon="network-wired">
+    Network connectivity to target Cisco switches on port 22
+  </Card>
+  <Card title="Cisco IOSvL2" icon="server">
+    Target switches running `vios_l2-ADVENTERPRISEK9-M` 15.2 or compatible
+  </Card>
+  <Card title="AWS Account (Optional)" icon="aws">
+    For S3 backup functionality with appropriate IAM permissions
+  </Card>
+</CardGroup>
+
+## System Requirements
+
+- **Operating System**: Linux, macOS, or Windows
+- **Python Version**: 3.7+
+- **RAM**: 512 MB minimum (1 GB recommended for multi-switch deployments)
+- **Network**: Connectivity to switch management interfaces
+- **Display**: GUI requires X11/Wayland (Linux) or native windowing system
+
+<Note>
+  `tkinter` is included with most Python distributions. On Debian/Ubuntu, install with: `sudo apt-get install python3-tk`
+</Note>
+
+## Installation Steps
+
+<Steps>
+  <Step title="Clone the Repository">
+    Download or clone the SECURE-BRANCH-lac source code to your local machine:
+
+    ```bash
+    git clone <repository-url> SECURE-BRANCH-lac
+    cd SECURE-BRANCH-lac
+    ```
+
+    Or if you received a zip file:
+
+    ```bash
+    unzip SECURE-BRANCH-lac.zip
+    cd SECURE-BRANCH-lac
+    ```
+  </Step>
+
+  <Step title="Create Virtual Environment">
+    Create an isolated Python environment to avoid dependency conflicts:
+
+    ```bash
+    python3 -m venv env
+    ```
+
+    Activate the virtual environment:
+
+    **Linux/macOS:**
+    ```bash
+    source env/bin/activate
+    ```
+
+    **Windows:**
+    ```cmd
+    env\Scripts\activate
+    ```
+
+    <Note>
+      You'll see `(env)` prefix in your shell prompt when the virtual environment is active.
+    </Note>
+  </Step>
+
+  <Step title="Install Core Dependency (Netmiko)">
+    Install the Netmiko library for SSH connectivity to Cisco devices:
+
+    **Standard installation:**
+    ```bash
+    pip install netmiko
+    ```
+
+    **System-wide installation (if using system Python):**
+    ```bash
+    pip install netmiko --break-system-packages
+    ```
+
+    <Warning>
+      The `--break-system-packages` flag bypasses PEP 668 protection on some Linux distributions. Only use this if not using a virtual environment.
+    </Warning>
+  </Step>
+
+  <Step title="Install AWS S3 Support (Optional)">
+    If you plan to use automated backups to AWS S3, install `boto3`:
+
+    **Standard installation:**
+    ```bash
+    pip install boto3
+    ```
+
+    **System-wide installation (if using system Python):**
+    ```bash
+    pip install boto3 --break-system-packages
+    ```
+
+    <Note>
+      S3 backup is completely optional. The tool works fully without it.
+    </Note>
+  </Step>
+
+  <Step title="Verify Installation">
+    Verify all dependencies are installed correctly:
+
+    ```bash
+    python -c "import netmiko; print('Netmiko:', netmiko.__version__)"
+    python -c "import boto3; print('Boto3:', boto3.__version__)" # optional
+    python -c "import tkinter; print('Tkinter: OK')"
+    ```
+
+    Expected output:
+    ```
+    Netmiko: 4.x.x
+    Boto3: 1.x.x
+    Tkinter: OK
+    ```
+  </Step>
+</Steps>
+
+## Dependency Reference
+
+| Package | Purpose | Installation | Required |
+|---------|---------|--------------|----------|
+| `tkinter` | GUI framework | Included with Python | ✅ Yes |
+| `netmiko` | SSH connectivity to Cisco devices | `pip install netmiko` | ✅ Yes |
+| `boto3` | AWS S3 backup functionality | `pip install boto3` | ⚠️ Optional |
+
+## Launch the Application
+
+Once dependencies are installed, start the application:
+
+```bash
+cd SECURE-BRANCH-lac
+source env/bin/activate  # activate virtual environment
+python app.py
+```
+
+You should see the GUI window titled:
+```
+Configurador IOSvL2 — v2.2  |  IOSvL2 15.2 / GRE-IPsec / S3 Backup
+```
+
+<Info>
+The application window will display a 9-tab interface for configuring Cisco switches.
+</Info>
+
+## Troubleshooting
+
+### Tkinter Not Found
+
+**Symptom:**
+```
+ModuleNotFoundError: No module named 'tkinter'
+```
+
+**Solution:**
+
+**Debian/Ubuntu:**
+```bash
+sudo apt-get update
+sudo apt-get install python3-tk
+```
+
+**Fedora/RHEL:**
+```bash
+sudo dnf install python3-tkinter
+```
+
+**macOS (Homebrew):**
+```bash
+brew install python-tk
+```
+
+### Netmiko Import Errors
+
+**Symptom:**
+```
+ModuleNotFoundError: No module named 'netmiko'
+```
+
+**Solution:**
+Ensure your virtual environment is activated:
+```bash
+source env/bin/activate  # Linux/macOS
+env\Scripts\activate     # Windows
+pip install netmiko
+```
+
+### SSH Connection Timeouts
+
+**Symptom:**
+```
+NetmikoTimeoutException: Connection to device timed out
+```
+
+**Solution:**
+1. Verify network connectivity: `ping <switch-ip>`
+2. Check SSH is enabled on the switch:
+   ```
+   crypto key generate rsa modulus 2048
+   ip ssh version 2
+   line vty 0 4
+     transport input ssh
+   ```
+3. Verify credentials and enable password are correct
+4. Check firewall rules allow SSH (port 22)
+
+### Display Issues on Headless Systems
+
+**Symptom:**
+```
+_tkinter.TclError: no display name and no $DISPLAY environment variable
+```
+
+**Solution:**
+SECURE-BRANCH-lac requires a GUI. Options:
+- Run on a system with a display
+- Use X11 forwarding: `ssh -X user@remote-host`
+- Use VNC/RDP to access a graphical session
+
+<Warning>
+  The application cannot run in headless mode (no CLI-only interface). A graphical environment is required.
+</Warning>
+
+## AWS S3 Configuration (Optional)
+
+If you plan to use S3 backup, prepare the following:
+
+### 1. Create IAM User
+
+Create an IAM user with programmatic access and attach this policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:GetObject",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::your-backup-bucket/*",
+        "arn:aws:s3:::your-backup-bucket"
+      ]
+    }
+  ]
+}
+```
+
+### 2. Create S3 Bucket
+
+Create a bucket with:
+- **Default encryption**: AES-256 (SSE-S3)
+- **Versioning**: Enabled (recommended)
+- **Block Public Access**: All enabled
+
+### 3. Credentials
+
+You'll need:
+- **Access Key ID**: `AKIA...`
+- **Secret Access Key**: `wJalrXUtn...`
+- **Region**: `us-east-1` (or your bucket region)
+- **Bucket Name**: `my-backup-bucket`
+
+<Note>
+  Credentials are entered in the **⑦ Backup** tab and are **never saved to disk** or exported in JSON files.
+</Note>
+
+## File Structure
+
+After installation, your directory should look like:
+
+```
+SECURE-BRANCH-lac/
+├── env/                     # Virtual environment (created by you)
+├── app.py                   # Main entry point
+├── constants.py             # Configuration constants
+├── core/
+│   ├── command_builder.py   # IOS command generation
+│   └── connector.py         # SSH connectivity
+└── ui/
+    ├── widgets.py            # GUI components
+    ├── tabs_sw_dhcp.py       # Branches & DHCP tabs
+    ├── tab_vlan.py           # VLANs configuration
+    ├── tab_routing.py        # Routing configuration
+    ├── tab_qos.py            # QoS configuration
+    ├── tab_exec_backup.py    # Execution & backup
+    └── tab_security_gre.py   # Security & tunnels
+```
+
+## Next Steps
+
+<Card title="Quick Start Guide" icon="rocket" href="/quickstart">
+  Deploy your first multi-switch configuration in under 5 minutes
+</Card>

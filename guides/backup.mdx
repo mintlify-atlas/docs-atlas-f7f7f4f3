@@ -1,0 +1,463 @@
+---
+title: Backup and Restore
+description: Export/import configurations as JSON, download running-config, and backup to AWS S3
+---
+
+The **Backup** tab (Tab ⑦) provides three methods to preserve and restore configurations:
+
+1. **Export/Import JSON** — Save the tool's configuration (DHCP, VLANs, routes, QoS) as a portable file
+2. **Running-Config Download** — Retrieve the live IOS configuration from the switch and save it locally
+3. **AWS S3 Backup** — Upload running-configs from multiple switches to an S3 bucket with encryption
+
+## Export Configuration to JSON
+
+<Steps>
+  <Step title="Click 'Exportar .json'">
+    A file dialog opens with a pre-filled filename:
+    ```
+    config_20260314_143022.json
+    ```
+  </Step>
+
+  <Step title="Choose save location">
+    The configuration is saved with the following structure:
+
+    ```json
+    {
+      "meta": {
+        "version": "2.1",
+        "exported": "2026-03-14 14:30:22"
+      },
+      "sucursales": [
+        {"name": "SW-CDMX", "ip": "192.168.1.10", "user": "admin"}
+      ],
+      "dhcp_pools": [
+        {"name": "POOL_VLAN10", "net": "192.168.10.0", "mask": "255.255.255.0", "gw": "192.168.10.1"}
+      ],
+      "vlans": [...],
+      "static_routes": [...],
+      "ospf_networks": [...],
+      "qos_classes": [...],
+      "pol_entries": [...],
+      "service_policies": [...]
+    }
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+**Passwords are NOT exported** for security reasons:
+
+```python
+# From ui/tab_exec_backup.py:328
+"sucursales": [{k: v for k, v in s.items() if k not in ('pass', 'secret')}
+                for s in app.sucursales],
+```
+
+When you import a JSON file, you must re-enter SSH passwords and enable secrets manually.
+</Warning>
+
+### What Is Exported?
+
+<Check>✔ Branch names, IPs, and usernames (no passwords)</Check>
+<Check>✔ All DHCP pools</Check>
+<Check>✔ All VLANs with port assignments and ACLs</Check>
+<Check>✔ Static routes and OSPF networks</Check>
+<Check>✔ QoS class-maps, policy-maps, and service-policies</Check>
+<Check>✘ GRE/IPsec tunnel configs (v2.2 limitation — not persisted to JSON)</Check>
+
+## Import Configuration from JSON
+
+<Steps>
+  <Step title="Click 'Importar .json'">
+    Select a previously exported configuration file.
+  </Step>
+
+  <Step title="Confirm replacement">
+    The tool displays a summary:
+    ```
+    Cargar 3 pool(s), 5 VLAN(s) y 2 clase(s) QoS?
+    Reemplaza la config actual.
+    ```
+
+    Click **Yes** to proceed.
+  </Step>
+
+  <Step title="Verify loaded data">
+    All listboxes (DHCP, VLANs, routes, QoS) are automatically refreshed with the imported data:
+
+    ```python
+    # From ui/tab_exec_backup.py:406
+    _reload_listboxes(app, payload)
+    ```
+  </Step>
+</Steps>
+
+<Info>
+The import **replaces** all in-memory configuration. If you want to merge configurations, manually add entries after importing.
+</Info>
+
+### Listbox Reload Logic
+
+From `ui/tab_exec_backup.py:406-459`:
+
+```python
+def _reload_listboxes(app, payload):
+    # DHCP pools
+    app.dhcp_listbox.delete(0, tk.END)
+    for p in app.dhcp_pools:
+        app.dhcp_listbox.insert(tk.END, f"  {p['name']:18} {p['net']:18} ...")
+    
+    # VLANs
+    app.vlan_listbox.delete(0, tk.END)
+    for v in app.vlans_data:
+        pool_str = f"Pool:{app.dhcp_pools[v['dhcp_idx']]['name']}" if v.get('dhcp_idx') else "sin DHCP"
+        app.vlan_listbox.insert(tk.END, f"  VLAN {v['id']:5} ...")
+    
+    # Routes, OSPF, QoS class-maps, policy-maps, service-policies
+    # ...
+```
+
+## Download Running-Config
+
+Retrieve the live IOS configuration from a switch and save it as a `.txt` file.
+
+<Steps>
+  <Step title="Select a branch">
+    In the **Sucursales** tab (Tab ①), select the switch you want to backup.
+  </Step>
+
+  <Step title="Click 'Descargar running-config'">
+    The tool:
+    1. Connects via SSH (Netmiko)
+    2. Executes `show running-config`
+    3. Retrieves the full output
+    4. Saves it with a timestamp
+  </Step>
+
+  <Step title="Choose save location">
+    Default filename:
+    ```
+    running_SW-CDMX_20260314_143522.txt
+    ```
+
+    The file includes a metadata header:
+    ```
+    # Backup 2026-03-14 14:35:22
+    # Sucursal: SW-CDMX  IP: 192.168.1.10
+
+    Building configuration...
+    Current configuration : 4876 bytes
+    !
+    version 15.2
+    ...
+    ```
+  </Step>
+</Steps>
+
+### Source Code: fetch_running_config
+
+From `core/connector.py`:
+
+```python
+def fetch_running_config(sw: dict) -> str:
+    """Retrieve running-config from switch via SSH."""
+    nc = ConnectHandler(**make_device_params(sw))
+    nc.enable()
+    raw = nc.send_command('show running-config', delay_factor=3)
+    nc.disconnect()
+    return raw
+```
+
+## AWS S3 Backup
+
+Upload running-configs from one or more switches to an S3 bucket with automatic encryption.
+
+### Prerequisites
+
+<Steps>
+  <Step title="Install boto3">
+    ```bash
+    pip install boto3 --break-system-packages
+    ```
+  </Step>
+
+  <Step title="Create an S3 bucket">
+    Using AWS Console or CLI:
+    ```bash
+    aws s3 mb s3://my-backup-bucket --region us-east-1
+    ```
+  </Step>
+
+  <Step title="Create IAM user with S3 permissions">
+    Required permissions:
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "s3:PutObject",
+            "s3:GetObject",
+            "s3:ListBucket",
+            "s3:HeadBucket"
+          ],
+          "Resource": [
+            "arn:aws:s3:::my-backup-bucket",
+            "arn:aws:s3:::my-backup-bucket/*"
+          ]
+        }
+      ]
+    }
+    ```
+
+    Generate access keys and note the **Access Key ID** and **Secret Access Key**.
+  </Step>
+</Steps>
+
+### Configuring S3 Credentials
+
+<Steps>
+  <Step title="Enter AWS credentials in the UI">
+    ```
+    Access Key ID:     AKIAIOSFODNN7EXAMPLE
+    Secret Access Key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+    Región AWS:        us-east-1
+    Bucket S3:         my-backup-bucket
+    Prefijo/carpeta:   backups/switches/
+    ```
+  </Step>
+
+  <Step title="Verify credentials">
+    Click **"🔍 Verificar credenciales S3"**.
+
+    The tool executes a `head_bucket` call (zero cost):
+
+    ```python
+    # From ui/tab_exec_backup.py:556
+    client.head_bucket(Bucket=bucket)
+    ```
+
+    If successful:
+    ```
+    S3 OK ✔
+    Conexión exitosa al bucket:
+      s3://my-backup-bucket
+
+    Las credenciales son válidas.
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+**Credentials are NOT saved to disk**. They are only stored in memory during the current session. You must re-enter them each time you launch the tool.
+
+From the README:
+```
+Las credenciales **no se guardan en disco** ni se exportan en el JSON
+```
+</Warning>
+
+### Uploading to S3
+
+<Steps>
+  <Step title="Select branches to backup">
+    In the **Sucursales** tab, Ctrl+Click to select multiple switches.
+  </Step>
+
+  <Step title="Click 'Subir a S3 (sucursales seleccionadas)'">
+    For each selected switch, the tool:
+    1. Connects via SSH
+    2. Retrieves `show running-config`
+    3. Constructs S3 key: `<prefix>/<hostname>/<YYYY-MM-DD_HH-MM-SS>.txt`
+    4. Uploads with SSE-AES256 encryption
+  </Step>
+
+  <Step title="Review results">
+    The log shows:
+    ```
+    === Backup S3 — 2026-03-14_14-40-00 ===
+
+    ✔ SW-CDMX → s3://my-backup-bucket/backups/switches/SW-CDMX/2026-03-14_14-40-00.txt
+    ✔ SW-GDL  → s3://my-backup-bucket/backups/switches/SW-GDL/2026-03-14_14-40-00.txt
+    ✘ SW-MTY  → Error: Authentication failed
+    ```
+  </Step>
+</Steps>
+
+### S3 Object Structure
+
+**Key format**:
+```
+<prefijo>/<nombre-sucursal>/<YYYY-MM-DD_HH-MM-SS>.txt
+```
+
+**Example**:
+```
+backups/switches/SW-CDMX/2026-03-14_14-40-00.txt
+backups/switches/SW-CDMX/2026-03-15_09-15-00.txt
+backups/switches/SW-GDL/2026-03-14_14-40-00.txt
+```
+
+**Object metadata**:
+- **Content-Type**: `text/plain; charset=utf-8`
+- **Server-Side Encryption**: `AES256` (SSE-S3)
+
+### File Header
+
+Each uploaded file includes a metadata header:
+
+```
+# Backup generado por Configurador IOSvL2
+# Sucursal : SW-CDMX  (192.168.1.10)
+# Fecha    : 2026-03-14 14:40:00
+# Bucket   : s3://my-backup-bucket/backups/switches/SW-CDMX/2026-03-14_14-40-00.txt
+############################################################
+
+Building configuration...
+Current configuration : 4876 bytes
+!
+version 15.2
+...
+```
+
+### Source Code: backup_to_s3
+
+From `ui/tab_exec_backup.py:574-652`:
+
+```python
+def backup_to_s3(app):
+    client, bucket = _get_s3_client(app)
+    prefix = app.s3_prefix.get().strip().rstrip("/")
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    
+    for sw in targets:
+        raw = fetch_running_config(sw)  # SSH to switch
+        safe_name = sw['name'].replace(" ", "_")
+        s3_key = f"{prefix}/{safe_name}/{timestamp}.txt"
+        
+        header = (
+            f"# Backup generado por Configurador IOSvL2\n"
+            f"# Sucursal : {sw['name']}  ({sw['ip']})\n"
+            f"# Fecha    : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"# Bucket   : s3://{bucket}/{s3_key}\n"
+            f"{'#'*60}\n\n"
+        )
+        content = (header + raw).encode("utf-8")
+        
+        client.put_object(
+            Bucket=bucket,
+            Key=s3_key,
+            Body=content,
+            ContentType="text/plain; charset=utf-8",
+            ServerSideEncryption="AES256",  # Automatic encryption at rest
+        )
+```
+
+## Encryption at Rest
+
+All S3 uploads use **SSE-AES256** (Server-Side Encryption with S3-managed keys):
+
+```python
+ServerSideEncryption="AES256"
+```
+
+<Info>
+**SSE-S3 vs SSE-KMS**:
+
+- **SSE-S3 (AES256)**: Amazon manages encryption keys, no additional cost
+- **SSE-KMS**: You control keys via AWS KMS, additional charges apply
+
+For most use cases, SSE-S3 is sufficient. If you need audit trails or key rotation policies, upgrade to SSE-KMS.
+</Info>
+
+## Downloading from S3
+
+To retrieve backups:
+
+### AWS Console
+
+1. Navigate to the S3 bucket: `s3://my-backup-bucket/backups/switches/`
+2. Drill down to the branch folder
+3. Select the timestamp file and click **Download**
+
+### AWS CLI
+
+```bash
+aws s3 cp s3://my-backup-bucket/backups/switches/SW-CDMX/2026-03-14_14-40-00.txt ./
+```
+
+### Python (boto3)
+
+```python
+import boto3
+
+s3 = boto3.client('s3')
+s3.download_file(
+    Bucket='my-backup-bucket',
+    Key='backups/switches/SW-CDMX/2026-03-14_14-40-00.txt',
+    Filename='local_backup.txt'
+)
+```
+
+## Cost Estimation
+
+Assuming:
+- **100 switches**
+- **Backup frequency**: Weekly (52 backups/year)
+- **Running-config size**: 50 KB per file
+
+**Storage cost** (S3 Standard, us-east-1):
+```
+100 switches × 52 backups × 50 KB = 260 MB/year
+260 MB × $0.023/GB = $0.006/year ≈ negligible
+```
+
+**PUT request cost**:
+```
+100 switches × 52 uploads = 5,200 requests/year
+5,200 × $0.005/1000 = $0.026/year
+```
+
+**Total**: ~$0.03/year for 100 switches
+
+<Info>
+The `head_bucket` verification is **free** (no charge for metadata-only operations).
+</Info>
+
+## Retention Policies
+
+Consider enabling S3 Lifecycle policies to archive old backups:
+
+```json
+{
+  "Rules": [
+    {
+      "Id": "ArchiveOldBackups",
+      "Status": "Enabled",
+      "Transitions": [
+        {
+          "Days": 90,
+          "StorageClass": "GLACIER"
+        }
+      ],
+      "Expiration": {
+        "Days": 365
+      }
+    }
+  ]
+}
+```
+
+- **Day 0-90**: S3 Standard (instant access)
+- **Day 90-365**: Glacier (cheaper, 3-5 hour retrieval)
+- **Day 365+**: Deleted
+
+## Source Code Reference
+
+- **Export/Import**: `ui/tab_exec_backup.py:309-403`
+- **Running-config download**: `ui/tab_exec_backup.py:461-493`
+- **S3 client creation**: `ui/tab_exec_backup.py:506-547`
+- **S3 upload**: `ui/tab_exec_backup.py:574-652`
+- **Fetch running-config**: `core/connector.py:fetch_running_config()`

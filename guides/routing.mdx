@@ -1,0 +1,244 @@
+---
+title: Routing Configuration
+description: Configure inter-VLAN routing, static routes, default gateway, and OSPF for dynamic routing
+---
+
+The **Enrutamiento** tab (Tab ④) configures how traffic is routed between VLANs and to external networks. This tab is essential for Layer 3 switches but can also define static routes for Layer 2 deployments.
+
+## Inter-VLAN Routing
+
+Enables the switch to route traffic between VLANs using SVIs (Switch Virtual Interfaces).
+
+<Accordion title="Activar 'ip routing'">
+  **Layer 3 switches**: Enables the `ip routing` command, converting the switch into a router.
+
+  **Layer 2 switches**: This checkbox is visible but the command is **automatically skipped** during deployment.
+
+  ```cisco
+  ip routing
+  service dhcp
+  ```
+
+  Without `ip routing`, VLANs cannot communicate with each other — all inter-VLAN traffic must go through an external router (R1).
+</Accordion>
+
+<Info>
+The tool automatically detects if the switch is Layer 2 or Layer 3 during the connection test (Tab ①). If Layer 2 is detected, the log will show:
+```
+[INFO] Switch L2 detectado → se omite 'ip routing' y SVIs con IP
+```
+</Info>
+
+## Static Routes
+
+Define routes to external networks or other branches.
+
+### Manual Route Entry
+
+<Steps>
+  <Step title="Enter destination network">
+    ```
+    Destino:   192.168.50.0
+    Máscara:   255.255.255.0
+    Next-hop:  10.255.255.1
+    ```
+  </Step>
+
+  <Step title="Click 'Agregar ruta'">
+    The route appears in the list:
+    ```
+    ip route 192.168.50.0 255.255.255.0 10.255.255.1
+    ```
+  </Step>
+</Steps>
+
+### Default Route Shortcut
+
+For internet access, add a default route pointing to R1 (the upstream router):
+
+<Steps>
+  <Step title="Enter R1's IP address">
+    ```
+    Ruta por defecto (0.0.0.0/0) → Next-hop: 10.255.255.1
+    ```
+
+    The default IP `10.255.255.1` is pre-filled but can be changed.
+  </Step>
+
+  <Step title="Click 'Agregar ruta por defecto'">
+    The tool adds:
+    ```cisco
+    ip route 0.0.0.0 0.0.0.0 10.255.255.1  ← ruta por defecto
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+If a default route already exists, the tool will prompt:
+```
+Ya existe una ruta por defecto -> 10.255.255.1.
+¿Reemplazarla por -> 10.255.255.2?
+```
+</Warning>
+
+## OSPF Configuration
+
+OSPF (Open Shortest Path First) is required when you need R1 to learn about the new VLANs dynamically. Without OSPF, R1 won't know how to NAT traffic from the switch's subnets.
+
+<Info>
+**Why OSPF is necessary for internet access**:
+
+When you create new VLANs (e.g., `10.20.20.0/24`), R1 needs to know that this subnet exists and is reachable via the switch. OSPF advertises these subnets automatically, allowing R1 to:
+- Add routes to its routing table
+- Apply NAT overload for internet access
+- Forward return traffic back to the correct VLAN
+</Info>
+
+### Enabling OSPF
+
+<Steps>
+  <Step title="Check 'Habilitar OSPF'">
+    This enables the input fields for network, wildcard, area, and process ID (PID).
+  </Step>
+
+  <Step title="Enter network manually">
+    ```
+    Red:       192.168.10.0
+    Wildcard:  0.0.0.255
+    Área:      0
+    PID:       1
+    ```
+
+    Click **"Agregar red"** to add it to the list.
+  </Step>
+
+  <Step title="(Optional) Auto-generate from DHCP pools">
+    Click **"⚡ Auto desde pools DHCP"** to automatically calculate networks and wildcards from the pools defined in Tab ②.
+
+    For a pool with:
+    ```
+    Red:     192.168.10.0
+    Máscara: 255.255.255.0
+    ```
+
+    The wildcard is calculated as:
+    ```python
+    parts = [255 - int(x) for x in p['mask'].split('.')]
+    wild  = '.'.join(str(x) for x in parts)
+    # 255.255.255.0 → 0.0.0.255
+    ```
+  </Step>
+</Steps>
+
+### IOS Commands Generated
+
+```cisco
+router ospf 1
+ network 192.168.10.0 0.0.0.255 area 0
+ network 192.168.20.0 0.0.0.255 area 0
+exit
+```
+
+<Accordion title="Understanding Wildcard Masks">
+  OSPF uses **wildcard masks** (inverse of subnet masks):
+
+  | Subnet Mask | Wildcard Mask | Meaning |
+  |-------------|---------------|---------|
+  | `255.255.255.0` | `0.0.0.255` | Match first 24 bits (Class C) |
+  | `255.255.255.252` | `0.0.0.3` | Match first 30 bits (Point-to-point) |
+  | `255.255.0.0` | `0.0.255.255` | Match first 16 bits (Class B) |
+
+  **Calculation**: `wildcard_octet = 255 - subnet_mask_octet`
+
+  Example:
+  ```
+  255.255.255.0
+  255 - 255 = 0
+  255 - 255 = 0
+  255 - 255 = 0
+  255 - 0   = 255
+  → 0.0.0.255
+  ```
+</Accordion>
+
+## Example: Complete Routing Setup
+
+For a branch switch with three VLANs:
+
+### Static Routes
+
+```cisco
+ip route 0.0.0.0 0.0.0.0 10.255.255.1       ! Default route to R1
+ip route 192.168.100.0 255.255.255.0 10.255.255.2  ! Route to another branch
+```
+
+### OSPF
+
+```cisco
+router ospf 1
+ network 192.168.10.0 0.0.0.255 area 0   ! VLAN 10 (Employees)
+ network 192.168.20.0 0.0.0.255 area 0   ! VLAN 20 (Guests)
+ network 192.168.30.0 0.0.0.127 area 0   ! VLAN 30 (VoIP, /25)
+exit
+```
+
+### What Happens on R1?
+
+R1 receives OSPF updates from the switch and adds routes:
+
+```cisco
+R1# show ip route ospf
+O    192.168.10.0/24 [110/2] via 10.255.255.2, 00:01:23, GigabitEthernet0/1
+O    192.168.20.0/24 [110/2] via 10.255.255.2, 00:01:23, GigabitEthernet0/1
+O    192.168.30.0/25 [110/2] via 10.255.255.2, 00:01:23, GigabitEthernet0/1
+```
+
+R1 can now NAT these subnets to the internet.
+
+## Removing Routes
+
+Select a route from the list and click **"✕ Eliminar"**.
+
+<Warning>
+**Cleanup behavior**: When you deploy with "Limpiar antes de aplicar" enabled, the tool **only removes routes that it previously configured**.
+
+Routes that existed before (e.g., manually configured default routes) are **preserved**.
+
+From `core/command_builder.py:376`:
+```python
+for rt in static_routes:
+    rt_str = f"{rt['dest']} {rt['mask']} {rt['nexthop']}"
+    if f"ip route {rt_str}" in raw:   # Only delete if it exists
+        cleanup.append(f"no ip route {rt_str}")
+```
+</Warning>
+
+## OSPF Process ID (PID)
+
+- The **PID** is a local identifier (1-65535) that has no significance outside the router.
+- Multiple OSPF processes can run on the same router, each with a unique PID.
+- **Best practice**: Use PID `1` unless you have a specific multi-process design.
+
+## Layer 2 Switch Behavior
+
+For Layer 2 switches:
+
+```python
+# From core/command_builder.py:110
+if chk_intervlan and is_l3:
+    cmds += ["ip routing", "service dhcp"]
+elif not is_l3 and log_fn:
+    log_fn("  [INFO] Switch L2 detectado → se omite 'ip routing' y SVIs con IP")
+```
+
+- **Static routes**: Still created (useful if the L2 switch has an IP for management)
+- **OSPF**: Still created (if the L2 switch needs to advertise its management subnet)
+- **ip routing**: Skipped
+- **SVIs with IP**: Skipped
+
+## Source Code Reference
+
+- **UI**: `ui/tab_routing.py` (lines 22-237)
+- **Command generation**: `core/command_builder.py:108-222`
+- **Auto-OSPF from pools**: `ui/tab_routing.py:209-228`
+- **Cleanup logic**: `core/command_builder.py:375-391`

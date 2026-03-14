@@ -1,0 +1,367 @@
+---
+title: GRE over IPsec Tunnels
+description: Configure encrypted GRE tunnels with IKEv1 and IPsec for secure site-to-site connectivity
+---
+
+The **GRE over IPsec** tab (Tab ⑨) configures encrypted point-to-point tunnels between branch switches using GRE (Generic Routing Encapsulation) protected by IPsec.
+
+## Why GRE + IPsec?
+
+<Accordion title="Why not just IPsec?">
+  **IPsec alone** cannot transport:
+  - Multicast traffic (OSPF hello packets)
+  - Broadcast traffic (DHCP relay)
+  - Non-IP protocols (IPv6, AppleTalk)
+
+  **GRE** creates a virtual point-to-point tunnel that:
+  - Encapsulates any Layer 3 protocol (including multicast)
+  - Provides a simple logical interface (Tunnel0)
+  - Supports dynamic routing protocols (OSPF, EIGRP)
+
+  **IPsec** then encrypts the entire GRE tunnel, providing:
+  - Confidentiality (AES-256 encryption)
+  - Integrity (SHA-HMAC)
+  - Authentication (IKEv1 pre-shared key)
+
+  **Result**: GRE provides the tunnel, IPsec provides the security.
+</Accordion>
+
+## Tunnel Architecture
+
+```
+Physical Layer:  SW-A [Gi0/1] ←─ GRE-in-IPsec ─→ [Gi0/1] SW-B
+                 200.0.0.1                        200.0.0.2
+
+Logical Layer:   Tunnel0 (10.100.0.1/30) ←────→ Tunnel0 (10.100.0.2/30)
+```
+
+**Traffic flow**:
+1. Packet enters `Tunnel0` (e.g., OSPF hello from `10.100.0.1` to `10.100.0.2`)
+2. GRE adds a GRE header (protocol 47)
+3. IPsec encrypts the GRE packet (ESP-AES-256)
+4. Encrypted packet exits via physical interface `Gi0/1` to `200.0.0.2`
+5. Remote switch decrypts and de-encapsulates
+
+## Tunnel Configuration Parameters
+
+### GRE Tunnel Interface
+
+| Field | Description | Example |
+|-------|-------------|----------|
+| **Túnel ID** | Tunnel interface number (0-2147483647) | `0` |
+| **IP origen local (src)** | Local switch's physical IP (WAN interface) | `192.168.1.1` |
+| **IP destino peer (dst)** | Remote switch's physical IP | `200.0.0.2` |
+| **IP del túnel (local)** | Logical tunnel IP on local side | `10.100.0.1` |
+| **Máscara del túnel** | Tunnel subnet mask (typically /30) | `255.255.255.252` |
+
+### IKEv1 Phase 1 (ISAKMP)
+
+| Field | Description | Example |
+|-------|-------------|----------|
+| **Pre-shared Key** | Shared secret for authentication (PSK) | `MyS3cr3tK3y!` |
+| **IP del peer IPsec** | Remote switch's public IP (usually same as dst) | `200.0.0.2` |
+
+**Fixed Phase 1 proposal** (compatible with IOSvL2 15.2):
+
+```cisco
+crypto isakmp policy 10
+ encr aes 256       # AES-256 encryption
+ hash sha           # SHA-1 integrity
+ authentication pre-share  # Pre-shared key
+ group 2            # Diffie-Hellman 1024-bit (max supported by IOSvL2)
+ lifetime 86400     # 24-hour SA lifetime
+exit
+```
+
+<Info>
+**IOSvL2 limitation**: The experimental firmware `vios_l2 15.2(20200924:215240)` supports **DH group 2 maximum** (1024-bit). Production routers can use group 5 (1536-bit) or group 14 (2048-bit).
+</Info>
+
+### Crypto Map (IPsec Phase 2)
+
+| Field | Description | Example |
+|-------|-------------|----------|
+| **Nombre del crypto map** | Unique identifier for the map | `CMAP_GRE` |
+| **Secuencia** | Map entry sequence number | `10` |
+| **Interfaz física (bind)** | Physical interface to apply the map | `GigabitEthernet0/1` |
+
+**Fixed Phase 2 transform-set**:
+
+```cisco
+crypto ipsec transform-set TS_GRE_0 esp-aes 256 esp-sha-hmac
+ mode transport  # Transport mode: encrypts payload only (not IP header)
+exit
+```
+
+<Accordion title="Transport Mode vs Tunnel Mode">
+  **Transport mode** (used by this tool):
+  - Encrypts only the GRE payload
+  - Preserves the outer IP header (source/destination)
+  - More efficient (less overhead)
+  - Used when GRE already provides encapsulation
+
+  **Tunnel mode**:
+  - Encrypts the entire IP packet (header + payload)
+  - Adds a new outer IP header
+  - Used for pure IPsec VPNs (without GRE)
+
+  Since we're using GRE, the GRE header already provides the outer IP. Transport mode is sufficient and reduces overhead.
+</Accordion>
+
+## Creating a GRE over IPsec Tunnel
+
+<Steps>
+  <Step title="Configure GRE tunnel parameters">
+    ```
+    Túnel ID:               0
+    IP origen local (src):  192.168.1.1
+    IP destino peer (dst):  200.0.0.2
+    IP del túnel (local):   10.100.0.1
+    Máscara del túnel:      255.255.255.252
+    ```
+  </Step>
+
+  <Step title="Configure IKEv1 authentication">
+    ```
+    Pre-shared Key:    MyS3cr3tK3y!
+    IP del peer IPsec: 200.0.0.2
+    ```
+
+    <Warning>
+    The pre-shared key must be **identical** on both switches. Case-sensitive.
+    </Warning>
+  </Step>
+
+  <Step title="Configure crypto map binding">
+    ```
+    Nombre del crypto map:  CMAP_GRE
+    Secuencia:              10
+    Interfaz física (bind): GigabitEthernet0/1
+    ```
+
+    The crypto map is applied to the **physical interface** where encrypted traffic exits (WAN interface).
+  </Step>
+
+  <Step title="Click 'Agregar túnel GRE'">
+    The tunnel appears in the list:
+    ```
+    Tunnel0  10.100.0.1/255.255.255.252  src:192.168.1.1→dst:200.0.0.2  
+    peer:200.0.0.2  map:CMAP_GRE/10  bind:GigabitEthernet0/1
+    ```
+  </Step>
+</Steps>
+
+## IOS Commands Generated
+
+For the example above, the tool generates:
+
+### 1. ISAKMP Policy (IKE Phase 1)
+
+```cisco
+crypto isakmp policy 10
+ encr aes 256
+ hash sha
+ authentication pre-share
+ group 2
+ lifetime 86400
+exit
+```
+
+### 2. ISAKMP Key (Pre-Shared Key)
+
+```cisco
+crypto isakmp key MyS3cr3tK3y! address 200.0.0.2
+```
+
+<Info>
+**Symmetric configuration**: The remote switch must have:
+```cisco
+crypto isakmp key MyS3cr3tK3y! address 192.168.1.1
+```
+(Same key, but with the **local** switch's IP as the peer address)
+</Info>
+
+### 3. ACL for GRE Traffic
+
+```cisco
+ip access-list extended ACL_GRE_0
+ permit gre host 192.168.1.1 host 200.0.0.2
+exit
+```
+
+This ACL tells IPsec **what** traffic to encrypt: GRE packets (protocol 47) from the local IP to the remote IP.
+
+### 4. Transform-Set (IPsec Phase 2)
+
+```cisco
+crypto ipsec transform-set TS_GRE_0 esp-aes 256 esp-sha-hmac
+ mode transport
+exit
+```
+
+### 5. Crypto Map
+
+```cisco
+crypto map CMAP_GRE 10 ipsec-isakmp
+ set peer 200.0.0.2
+ set transform-set TS_GRE_0
+ match address ACL_GRE_0
+exit
+```
+
+The crypto map binds:
+- **Peer**: Remote switch's IP (`200.0.0.2`)
+- **Transform-set**: Encryption/integrity algorithms
+- **ACL**: Traffic to encrypt (GRE between the two IPs)
+
+### 6. Apply Crypto Map to Interface
+
+```cisco
+interface GigabitEthernet0/1
+ crypto map CMAP_GRE
+exit
+```
+
+<Warning>
+**Never apply to Gi0/0**: The uplink interface is protected. Use a WAN-facing interface (Gi0/1, Gi0/2, etc.).
+</Warning>
+
+### 7. GRE Tunnel Interface
+
+```cisco
+interface Tunnel0
+ ip address 10.100.0.1 255.255.255.252
+ tunnel source 192.168.1.1
+ tunnel destination 200.0.0.2
+ tunnel mode gre ip
+ no shutdown
+exit
+```
+
+The tunnel is now active. Once IPsec negotiates (Phase 1 + Phase 2), all GRE traffic is encrypted automatically.
+
+## Verification Commands
+
+After deployment, verify the tunnel status on the switch:
+
+### Check IKE Phase 1 (ISAKMP SA)
+
+```cisco
+SW# show crypto isakmp sa
+dst             src             state          conn-id status
+200.0.0.2       192.168.1.1     QM_IDLE           1001 ACTIVE
+```
+
+**Status**: `QM_IDLE` = Phase 1 successful, ready for Phase 2
+
+### Check IPsec Phase 2 (IPsec SA)
+
+```cisco
+SW# show crypto ipsec sa
+
+interface: GigabitEthernet0/1
+    Crypto map tag: CMAP_GRE, local addr 192.168.1.1
+
+   protected vrf: (none)
+   local  ident (addr/mask/prot/port): (192.168.1.1/255.255.255.255/47/0)
+   remote ident (addr/mask/prot/port): (200.0.0.2/255.255.255.255/47/0)
+   current_peer 200.0.0.2 port 500
+     PERMIT, flags={origin_is_acl,}
+    #pkts encaps: 150, #pkts encrypt: 150, #pkts digest: 150
+    #pkts decaps: 142, #pkts decrypt: 142, #pkts verify: 142
+```
+
+**Key indicators**:
+- **pkts encrypt > 0**: Packets are being encrypted
+- **pkts decrypt > 0**: Packets are being decrypted (bidirectional traffic)
+
+### Check Tunnel Interface
+
+```cisco
+SW# show interface Tunnel0
+Tunnel0 is up, line protocol is up
+  Hardware is Tunnel
+  Internet address is 10.100.0.1/30
+  MTU 1476 bytes, BW 100 Kbit/sec, DLY 50000 usec,
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation TUNNEL, loopback not set
+  Keepalive not set
+  Tunnel source 192.168.1.1, destination 200.0.0.2
+  Tunnel protocol/transport GRE/IP
+```
+
+**Status**: `up, line protocol is up` = Tunnel is operational
+
+### Ping Through the Tunnel
+
+```cisco
+SW# ping 10.100.0.2
+Type escape sequence to abort.
+Sending 5, 100-byte ICMP Echos to 10.100.0.2, timeout is 2 seconds:
+!!!!!
+Success rate is 100 percent (5/5), round-trip min/avg/max = 1/2/4 ms
+```
+
+## Running OSPF Over the Tunnel
+
+Once the tunnel is up, you can configure OSPF to exchange routes:
+
+```cisco
+interface Tunnel0
+ ip ospf 1 area 0
+exit
+```
+
+Or use network statements:
+
+```cisco
+router ospf 1
+ network 10.100.0.0 0.0.0.3 area 0
+exit
+```
+
+OSPF multicast hello packets (`224.0.0.5`) will be encapsulated in GRE and encrypted by IPsec.
+
+## Preview GRE Commands
+
+Click **"👁 Ver comandos IOS"** to preview all generated commands before deploying.
+
+## Security Considerations
+
+<Check>**Pre-shared key strength**: Use 20+ character keys with mixed case, numbers, and symbols</Check>
+<Check>**Key rotation**: Change PSKs periodically (e.g., every 90 days)</Check>
+<Check>**ACL specificity**: The ACL permits only GRE between the two specific IPs (not `any any`)</Check>
+<Check>**DH group limitation**: IOSvL2 uses group 2 (1024-bit); production routers should use group 14+ (2048-bit)</Check>
+
+<Warning>
+**IOSvL2 15.2 is experimental firmware**. For production environments, use:
+- ISR 4000 series routers
+- ASR 1000 series routers
+- Catalyst 9000 switches (with Network Advantage license)
+
+These support stronger DH groups (14, 15, 16) and AES-GCM for better performance.
+</Warning>
+
+## Removing a Tunnel
+
+Select a tunnel from the list and click **"🗑 Eliminar seleccionado"**.
+
+During cleanup, the tool will remove:
+- `no interface Tunnel0`
+- `no crypto map CMAP_GRE 10`
+- `no crypto ipsec transform-set TS_GRE_0`
+- `no ip access-list extended ACL_GRE_0`
+- `no crypto isakmp key <key> address <peer>`
+
+<Info>
+The ISAKMP policy (phase 1) is **not deleted** because it may be shared by other tunnels. If you need to remove it:
+```cisco
+no crypto isakmp policy 10
+```
+</Info>
+
+## Source Code Reference
+
+- **UI**: `ui/tab_security_gre.py:145-322` (`build_tab_gre`)
+- **Command generation**: `ui/tab_security_gre.py:389-509` (`build_gre_ipsec_commands`)
+- **Integration**: `core/command_builder.py:277-284`

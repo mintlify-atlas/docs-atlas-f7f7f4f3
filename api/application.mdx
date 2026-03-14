@@ -1,0 +1,140 @@
+---
+title: "SwitchConfiguratorV2"
+description: "Main application class that orchestrates all tabs and maintains global state"
+---
+
+## Overview
+
+The `SwitchConfiguratorV2` class is the main application class that orchestrates all tabs and maintains the global state of the switch configuration application. It manages multiple configuration domains including switches, DHCP pools, VLANs, routing, QoS, and GRE tunnels.
+
+## Class Definition
+
+```python
+class SwitchConfiguratorV2:
+    def __init__(self, root: tk.Tk)
+```
+
+### Parameters
+
+<ParamField path="root" type="tk.Tk" required>
+  The Tkinter root window instance that will host the application.
+</ParamField>
+
+## State Variables
+
+The `SwitchConfiguratorV2` class maintains the following state variables that are shared across all tabs:
+
+### sucursales
+**Type:** `list[dict]`
+
+List of switches that the application can configure. Each dictionary contains connection and metadata information for a switch.
+
+### dhcp_pools
+**Type:** `list[dict]`
+
+DHCP pools defined in the application. Each entry represents a DHCP pool configuration.
+
+### vlans_data
+**Type:** `list[dict]`
+
+VLAN configurations including their ports, DHCP assignments, and ACLs.
+
+### static_routes
+**Type:** `list[dict]`
+
+Static routes configured for the network.
+
+### ospf_networks
+**Type:** `list[dict]`
+
+Networks to be advertised via OSPF routing protocol.
+
+### qos_classes
+**Type:** `list[dict]`
+
+QoS class-maps definitions for traffic classification.
+
+### pol_entries
+**Type:** `list[dict]`
+
+Policy-map entries for QoS configuration.
+
+### service_policies
+**Type:** `list[dict]`
+
+Service-policy applications to interfaces.
+
+### gre_tunnels
+**Type:** `list[dict]`
+
+GRE over IPsec tunnel configurations (added in v2.2).
+
+### detected_l3
+**Type:** `bool | None`
+
+Layer 3 detection result:
+- `True`: L3 switch detected
+- `False`: L2 switch detected
+- `None`: Not yet detected
+
+## Initialization
+
+When initialized, the class performs the following setup:
+
+1. Configures the root window with title, geometry, and background color
+2. Applies global visual styling via `apply_style(root)`
+3. Initializes all state variables as empty lists
+4. Creates a notebook (tabbed interface) with 9 tabs:
+   - ① Sucursales (Switches)
+   - ② DHCP
+   - ③ VLANs y Puertos (VLANs and Ports)
+   - ④ Enrutamiento (Routing)
+   - ⑤ QoS MQC
+   - ⑥ Ejecución (Execution)
+   - ⑦ Backup
+   - ⑧ Seguridad (Security)
+   - ⑨ GRE/IPsec
+5. Builds the content for each tab using dedicated builder functions
+
+## Example Usage
+
+```python
+import tkinter as tk
+from app import SwitchConfiguratorV2
+
+# Create the main window
+root = tk.Tk()
+
+# Initialize the application
+app = SwitchConfiguratorV2(root)
+
+# Start the event loop
+root.mainloop()
+```
+
+## Application Structure
+
+The application follows a modular structure:
+
+```python
+switch_configurator/
+├── app.py                    # Main application class
+├── constants.py              # Colors, version, presets
+├── core/
+│   ├── command_builder.py    # IOS command generation
+│   └── connector.py          # SSH connection and L2/L3 detection
+└── ui/
+    ├── widgets.py            # Tkinter widget factory
+    ├── tabs_sw_dhcp.py       # Switches and DHCP tabs
+    ├── tab_vlan.py           # VLANs tab
+    ├── tab_routing.py        # Routing tab
+    ├── tab_qos.py            # QoS tab
+    ├── tab_exec_backup.py    # Execution and Backup tabs
+    └── tab_security_gre.py   # Security and GRE tabs
+```
+
+## Notes
+
+- The application uses a dark theme with custom colors defined in `constants.py`
+- All tabs receive a reference to the main application instance (`self`) to access and modify shared state
+- The window is resizable and starts with dimensions 980x800 pixels

@@ -1,0 +1,293 @@
+---
+title: VLANs and Port Assignment
+description: Create VLANs, assign physical ports, link DHCP pools, and apply security ACLs
+---
+
+The **VLANs y Puertos** tab (Tab ③) is where you define Virtual LANs and assign physical switch ports to them. Each VLAN can optionally:
+
+- Link to a DHCP pool (for Layer 3 switches)
+- Assign ports in **access** or **trunk** mode
+- Apply security ACLs (block social media, custom rules)
+
+## VLAN Configuration Fields
+
+### Basic VLAN Data
+
+| Field | Description | Example |
+|-------|-------------|----------|
+| **ID VLAN** | VLAN number (1-4094) | `10` |
+| **Nombre** | Descriptive name | `EMPLOYEES` |
+
+### DHCP Pool Assignment
+
+<Accordion title="Asignar pool DHCP (Layer 3 only)">
+  When enabled, the switch will:
+  - Create a SVI (`interface vlan 10`)
+  - Assign the gateway IP from the selected pool
+  - Enable the DHCP server for that subnet
+
+  **Layer 2 behavior**: The checkbox is available but the IP assignment is skipped during deployment.
+
+  Click the **↻** button to refresh the pool list if you added pools after opening this tab.
+</Accordion>
+
+### Port Assignment
+
+<Accordion title="Asignar puertos a esta VLAN">
+  **Supported formats**:
+  - **Range**: `Gi0/1-3` → GigabitEthernet0/1, 0/2, 0/3
+  - **List**: `Gi0/1,Gi0/3` → GigabitEthernet0/1 and 0/3
+  - **Single**: `Gi0/2` → GigabitEthernet0/2
+
+  **Protected interface**: `GigabitEthernet0/0` (uplink) is rejected if you try to assign it.
+
+  **Modes**:
+  - **access**: One VLAN per port (end-user devices)
+  - **trunk**: Multiple VLANs allowed (switch-to-switch or switch-to-router uplinks)
+</Accordion>
+
+### Security ACLs
+
+<Accordion title="ACL de Seguridad (opcional)">
+  **Block Social Media**: Denies HTTPS (port 443) to Facebook and Twitter IPs:
+  ```cisco
+  deny tcp any host 157.240.22.35 eq 443  ! Facebook
+  deny tcp any host 104.244.42.1  eq 443  ! Twitter/X
+  ```
+
+  **Custom ACL rules**: Enter one rule per line:
+  ```
+  deny ip host 10.0.0.5 any
+  permit tcp any host 10.0.0.100 eq 80
+  ```
+
+  The ACL is applied **inbound** on the SVI for Layer 3 switches.
+</Accordion>
+
+## Adding a VLAN
+
+<Steps>
+  <Step title="Enter VLAN ID and Name">
+    ```
+    ID VLAN: 10
+    Nombre:  EMPLOYEES
+    ```
+  </Step>
+
+  <Step title="(Optional) Link DHCP Pool">
+    Check **"Asignar pool DHCP"** and select from the dropdown:
+    ```
+    Pool: 0: POOL_VLAN10
+    ```
+
+    This tells the switch to configure `interface vlan 10` with IP `192.168.10.1` (the gateway from the pool).
+  </Step>
+
+  <Step title="(Optional) Assign Ports">
+    Check **"Asignar puertos a esta VLAN"** and enter ranges:
+    ```
+    Rangos: Gi0/1-3
+    Modo:   access
+    ```
+
+    <Warning>
+    Do **not** include `Gi0/0` in the port list. The tool will reject it with:
+    ```
+    GigabitEthernet0/0 es el uplink y no se puede asignar a una VLAN.
+    ```
+    </Warning>
+  </Step>
+
+  <Step title="(Optional) Configure ACLs">
+    - Check **"Bloquear Redes Sociales"** to deny Facebook/Twitter
+    - Add custom rules in the text area below
+  </Step>
+
+  <Step title="Click 'Guardar VLAN'">
+    The VLAN appears in the list:
+    ```
+    VLAN 10    [EMPLOYEES      ]  Pool:POOL_VLAN10        Puertos:Gi0/1-3          [ACCESS]
+    ```
+  </Step>
+</Steps>
+
+## IOS Commands Generated
+
+### VLAN Creation
+
+```cisco
+vlan 10
+name EMPLOYEES
+exit
+```
+
+### Port Assignment (Access Mode)
+
+```cisco
+interface range GigabitEthernet0/1-3
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+ no shutdown
+exit
+```
+
+<Info>
+**spanning-tree portfast** is automatically enabled for access ports to skip the 30-second STP convergence delay when connecting PCs.
+</Info>
+
+### Port Assignment (Trunk Mode)
+
+```cisco
+interface GigabitEthernet0/1
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk allowed vlan add 10
+ no shutdown
+exit
+```
+
+### SVI with DHCP Pool (Layer 3)
+
+```cisco
+interface vlan 10
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+exit
+```
+
+### Security ACL
+
+If "Bloquear Redes Sociales" is enabled:
+
+```cisco
+ip access-list extended SEGURIDAD_VLAN_10
+ deny tcp any host 157.240.22.35 eq 443
+ deny tcp any host 104.244.42.1  eq 443
+ permit ip any any
+exit
+
+interface vlan 10
+ ip access-group SEGURIDAD_VLAN_10 in
+exit
+```
+
+If custom rules are added:
+
+```cisco
+ip access-list extended SEGURIDAD_VLAN_10
+ deny tcp any host 157.240.22.35 eq 443
+ deny tcp any host 104.244.42.1  eq 443
+ deny ip host 10.0.0.5 any
+ permit ip any any
+exit
+```
+
+## Port Normalization
+
+The tool converts shorthand interface names to full IOS format:
+
+```python
+# From core/command_builder.py:19
+def expand_ports(ports_str: str) -> str:
+    """Gi0/1-3 → GigabitEthernet0/1-3"""
+```
+
+Examples:
+
+| Input | Normalized Output |
+|-------|-------------------|
+| `Gi0/1-3` | `GigabitEthernet0/1-3` |
+| `Gi0/1,Gi0/3` | `GigabitEthernet0/1, GigabitEthernet0/3` |
+| `Fa0/2` | `FastEthernet0/2` |
+
+## Interface Range vs Single Interface
+
+The tool detects whether you're configuring multiple ports:
+
+```python
+# From core/command_builder.py:145
+is_range = ',' in ports_norm or re.search(r'-\d+$', ports_norm.split('/')[-1])
+iface_cmd = f"interface range {ports_norm}" if is_range else f"interface {ports_norm}"
+```
+
+**Single port**:
+```cisco
+interface GigabitEthernet0/1
+ switchport mode access
+ switchport access vlan 10
+exit
+```
+
+**Range**:
+```cisco
+interface range GigabitEthernet0/1-3
+ switchport mode access
+ switchport access vlan 10
+exit
+```
+
+## Layer 2 vs Layer 3 Differences
+
+### Layer 3 Switch
+
+```cisco
+vlan 10
+name EMPLOYEES
+exit
+
+interface vlan 10
+ ip address 192.168.10.1 255.255.255.0  # SVI with IP
+ no shutdown
+exit
+```
+
+### Layer 2 Switch
+
+```cisco
+vlan 10
+name EMPLOYEES
+exit
+
+interface vlan 10
+ # No IP address — Layer 2 only
+ no shutdown
+exit
+```
+
+The SVI exists (for management) but has no IP. Inter-VLAN routing must be done on R1.
+
+## Removing a VLAN
+
+Select a VLAN from the list and click **"✕ Eliminar VLAN"**. This removes it from the in-memory configuration.
+
+When you deploy with **"LIMPIAR SWITCH"** enabled, the tool will remove VLANs from the switch:
+
+```cisco
+no vlan 10
+```
+
+<Info>
+**VLAN 1** is the native VLAN and is **never deleted** by the cleanup script, even if you manually create it in the GUI.
+</Info>
+
+## Uplink Protection
+
+The tool validates port assignments before saving:
+
+```python
+# From ui/tab_vlan.py:170
+ports_raw = app.v_ports.get().strip() if app.chk_port_var.get() else ""
+if ports_raw and UPLINK_IFACE.lower() in ports_raw.lower():
+    messagebox.showwarning("Uplink protegido",
+        f"{UPLINK_IFACE} es el uplink y no se puede asignar a una VLAN.")
+    return
+```
+
+`UPLINK_IFACE` is defined in `constants.py` as `"GigabitEthernet0/0"`.
+
+## Source Code Reference
+
+- **UI**: `ui/tab_vlan.py` (lines 25-211)
+- **Command generation**: `core/command_builder.py:129-207`
+- **Port expansion**: `core/command_builder.py:19-50`

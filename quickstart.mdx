@@ -1,80 +1,546 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quickstart
+description: Deploy your first multi-branch Cisco IOS configuration in 10 minutes
+icon: rocket
 ---
 
-## Get started in three steps
-
-Get your documentation site running locally and make your first customization.
-
-### Step 1: Set up your local environment
-
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
-
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
-
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
-
-## Next steps
-
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
+Get your Cisco IOSvL2 switches configured with VLANs, DHCP, and security in minutes. This guide walks you through a complete deployment from scratch.
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+This tool targets **vios_l2-ADVENTERPRISEK9-M** firmware (IOS 15.2). The GUI automatically detects Layer 2 vs Layer 3 switches and adapts the configuration accordingly.
 </Note>
+
+## Prerequisites
+
+Before you begin, ensure you have:
+
+- Python 3.7+ with tkinter (included in standard distributions)
+- Network access to your Cisco IOSvL2 switches via SSH
+- Switch credentials with enable privileges
+
+Install required dependencies:
+
+```bash
+pip install netmiko --break-system-packages
+pip install boto3 --break-system-packages  # Optional: for S3 backups
+```
+
+## Launch the Application
+
+```bash
+cd SECURE-BRANCH-lac
+source env/bin/activate
+python app.py
+```
+
+The GUI opens with 9 tabs representing the complete configuration workflow.
+
+---
+
+## 6-Step Deployment Guide
+
+<Steps>
+  <Step title="Add Branch Switches (Tab ①)">
+    Register your switches and test SSH connectivity.
+
+    **Fill in the form:**
+    - **Name/ID**: Descriptive identifier (e.g., `SW-CDMX`, `SW-GDL`)
+    - **Management IP**: SSH reachable IP address
+    - **SSH Username**: `admin` (or your configured user)
+    - **Password**: SSH login password
+    - **Enable Secret**: Privileged EXEC mode password
+
+    **Test the connection:**
+
+    Click **"🔌 Probar conexión"** to verify SSH access and detect the switch layer:
+
+    ```
+    ✔ 'SW-CDMX' | Layer 3 ✔ (ip routing activo) | vios_l2 Software 15.2
+    ```
+
+    <Warning>
+    **GigabitEthernet0/0** is protected and never modified (management uplink). SSH, VTY lines, and crypto keys are also preserved.
+    </Warning>
+
+    The tool auto-detects:
+    - **Layer 2** switches: Omits `ip routing` and IP-based SVIs
+    - **Layer 3** switches: Configures DHCP pools and routed SVIs
+
+    You can add multiple branches. Use **Ctrl+Click** to select which switches receive the configuration during deployment.
+  </Step>
+
+  <Step title="Define DHCP Pools (Tab ②)">
+    Create DHCP pools for each network segment. Each pool defines the subnet and gateway IP.
+
+    **Example pool configuration:**
+
+    | Field | Value | Purpose |
+    |-------|-------|---------|
+    | Pool Name | `VLAN10_POOL` | Identifier for linking to VLANs |
+    | Network | `192.168.10.0` | Network address |
+    | Mask | `255.255.255.0` | Subnet mask |
+    | Gateway / IP SVI | `192.168.10.1` | Default gateway (SVI IP on L3 switches) |
+
+    **Generated IOS commands:**
+
+    <CodeGroup>
+    ```cisco Pool Definition
+    ip dhcp excluded-address 192.168.10.1
+    ip dhcp pool VLAN10_POOL
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.1
+     dns-server 8.8.8.8
+     exit
+    ```
+
+    ```cisco Multiple Pools
+    ! Data VLAN
+    ip dhcp excluded-address 192.168.10.1
+    ip dhcp pool VLAN10_DATA
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.1
+     dns-server 8.8.8.8
+     exit
+
+    ! Voice VLAN
+    ip dhcp excluded-address 192.168.20.1
+    ip dhcp pool VLAN20_VOICE
+     network 192.168.20.0 255.255.255.0
+     default-router 192.168.20.1
+     dns-server 8.8.8.8
+     exit
+    ```
+    </CodeGroup>
+
+    <Note>
+    The gateway IP is **automatically excluded** from the DHCP range. On Layer 2 switches, DHCP is handled by the upstream router (router-on-a-stick).
+    </Note>
+  </Step>
+
+  <Step title="Create VLANs and Assign Ports (Tab ③)">
+    Define VLANs, link them to DHCP pools, and assign physical ports.
+
+    **VLAN configuration example:**
+
+    - **VLAN ID**: `10`
+    - **Name**: `DATA`
+    - **Assign pool DHCP**: ✓ Select `VLAN10_POOL`
+    - **Assign ports to this VLAN**: ✓
+    - **Port ranges**: `Gi0/1-3` (accepts `Gi0/1,Gi0/3` format too)
+    - **Mode**: `access` (single VLAN per port)
+
+    **Generated IOS commands:**
+
+    <CodeGroup>
+    ```cisco VLAN Creation
+    vlan 10
+     name DATA
+     exit
+    ```
+
+    ```cisco Access Port Assignment
+    interface range GigabitEthernet0/1-3
+     switchport mode access
+     switchport access vlan 10
+     spanning-tree portfast
+     no shutdown
+     exit
+    ```
+
+    ```cisco Trunk Port (Inter-Switch Links)
+    interface GigabitEthernet0/2
+     switchport trunk encapsulation dot1q
+     switchport mode trunk
+     switchport trunk allowed vlan add 10
+     no shutdown
+     exit
+    ```
+
+    ```cisco SVI Configuration (Layer 3 Only)
+    interface vlan 10
+     ip address 192.168.10.1 255.255.255.0
+     no shutdown
+     exit
+    ```
+    </CodeGroup>
+
+    **Port modes:**
+    - **Access**: Single VLAN per port (end-user devices, PCs, phones)
+    - **Trunk**: Multiple VLANs (inter-switch links, router uplinks)
+
+    <Note>
+    The tool uses `interface range` for batch configuration and automatically expands short notation (`Gi0/1-3` → `GigabitEthernet0/1-3`).
+    </Note>
+  </Step>
+
+  <Step title="Configure Security (Tab ⑧)">
+    Enable device hardening with enable secret, login blocking, and MOTD banner.
+
+    **Security settings:**
+
+    | Setting | Value | Effect |
+    |---------|-------|--------|
+    | Enable Secret | `YourSecurePassword` | MD5-encrypted privileged exec password (type 5) |
+    | Failed attempts | `5` | Attempts before blocking |
+    | Within (seconds) | `60` | Time window for counting failures |
+    | Block for (seconds) | `120` | Lockout duration |
+
+    **Banner MOTD** (example):
+    ```
+    ╔═══════════════════════════════════════════╗
+    ║  UNAUTHORIZED ACCESS IS PROHIBITED        ║
+    ║  All connections are monitored and logged ║
+    ╚═══════════════════════════════════════════╝
+    ```
+
+    **Generated IOS commands:**
+
+    <CodeGroup>
+    ```cisco Enable Secret
+    enable secret YourSecurePassword
+    ```
+
+    ```cisco Login Blocking
+    login block-for 120 attempts 5 within 60
+    login on-failure log
+    ```
+
+    ```cisco MOTD Banner
+    banner motd #
+    ╔═══════════════════════════════════════════╗
+    ║  UNAUTHORIZED ACCESS IS PROHIBITED        ║
+    ║  All connections are monitored and logged ║
+    ╚═══════════════════════════════════════════╝
+    #
+    ```
+    </CodeGroup>
+
+    <Warning>
+    The enable secret is applied **at the end** of the deployment to avoid terminating the active SSH session. The delimiter `#` in banner text is auto-escaped if present.
+    </Warning>
+  </Step>
+
+  <Step title="Deploy Configuration (Tab ⑥)">
+    Apply the configuration to selected switches with real-time logging.
+
+    **Deployment workflow:**
+
+    1. Select target switches from the list (Ctrl+Click for multiple)
+    2. Click **"📤 Aplicar config a seleccionadas"**
+    3. Monitor real-time progress in the log window
+
+    **Example deployment log:**
+
+    ```
+    [2025-04-10 14:30:15] ── Procesando SW-CDMX (192.168.1.10) ──
+    [2025-04-10 14:30:16]   Conectando vía SSH...
+    [2025-04-10 14:30:17]   ✔ Hostname: SW-CDMX
+    [2025-04-10 14:30:17]   ✔ Detectado: Layer 3 (ip routing activo)
+    [2025-04-10 14:30:18]   Limpiando configuración previa...
+    [2025-04-10 14:30:19]   ✔ Limpieza completada (12 comandos)
+    [2025-04-10 14:30:20]   Aplicando configuración nueva...
+    [2025-04-10 14:30:21]     [DHCP] 2 pools configurados
+    [2025-04-10 14:30:22]     [VLANs] 3 VLANs creadas
+    [2025-04-10 14:30:23]     [Puertos] 8 interfaces asignadas
+    [2025-04-10 14:30:24]     [Seguridad] 3 comandos de seguridad...
+    [2025-04-10 14:30:25]   ✔ Configuración aplicada (47 comandos)
+    [2025-04-10 14:30:26]   Guardando en startup-config...
+    [2025-04-10 14:30:28]   ✔ SW-CDMX completado exitosamente
+    ```
+
+    <Note>
+    **Automatic safeguards:**
+    - GigabitEthernet0/0 is never modified
+    - Pre-existing OSPF routes are preserved
+    - Only app-managed configuration is cleaned before redeployment
+    </Note>
+  </Step>
+
+  <Step title="Verify and Backup (Tab ⑦)">
+    Confirm deployment and save configurations to S3 or local storage.
+
+    **Verification commands:**
+
+    ```bash Show Commands
+    # Verify VLANs
+    show vlan brief
+
+    # Verify DHCP pools (Layer 3 only)
+    show ip dhcp pool
+    show ip dhcp binding
+
+    # Verify SVI interfaces
+    show ip interface brief | include Vlan
+
+    # Verify port assignments
+    show interfaces status
+
+    # Verify security
+    show running-config | include enable secret
+    show running-config | section login
+    ```
+
+    **Backup to AWS S3:**
+
+    Configure S3 credentials in Tab ⑦:
+    - **Access Key ID**: `AKIA...`
+    - **Secret Access Key**: `wJalrXUtn...`
+    - **AWS Region**: `us-east-1`
+    - **Bucket**: `my-backup-bucket`
+    - **Prefix**: `backups/switches/`
+
+    Click **"☁ Subir running-config a S3"**. Each backup is stored as:
+
+    ```
+    backups/switches/SW-CDMX/2025-04-10_14-30-28.txt
+    ```
+
+    <CodeGroup>
+    ```json Export Configuration (JSON)
+    {
+      "sucursales": [...],
+      "dhcp_pools": [...],
+      "vlans_data": [...],
+      "static_routes": [...],
+      "ospf_networks": [...],
+      "qos_classes": [...],
+      "gre_tunnels": [...]
+    }
+    ```
+
+    ```text S3 Backup Format
+    # ═══════════════════════════════════════════════════════
+    # Backup automatico generado por SECURE-BRANCH-lac v2.2
+    # Sucursal : SW-CDMX
+    # IP       : 192.168.1.10
+    # Fecha    : 2025-04-10 14:30:28
+    # S3 Path  : backups/switches/SW-CDMX/2025-04-10_14-30-28.txt
+    # ═══════════════════════════════════════════════════════
+
+    Building configuration...
+    Current configuration : 4892 bytes
+    !
+    version 15.2
+    ...
+    ```
+    </CodeGroup>
+
+    <Note>
+    S3 backups use **AES-256 server-side encryption** automatically. Credentials are **never saved to disk** or exported in JSON files.
+    </Note>
+  </Step>
+</Steps>
+
+---
+
+## Common Configuration Patterns
+
+### Trunk Ports for Inter-Switch Links
+
+When connecting switches together or to a router, use trunk mode:
+
+```cisco
+vlan 10
+ name DATA
+ exit
+vlan 20
+ name VOICE
+ exit
+
+interface GigabitEthernet0/2
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk allowed vlan add 10,20
+ no shutdown
+ exit
+```
+
+**In the GUI:**
+- **Tab ③**: Create VLAN 10 and VLAN 20
+- For each VLAN: Set **Ports** to `Gi0/2`, **Mode** to `trunk`
+
+### Static Routes (Tab ④)
+
+Point remote networks to next-hop routers:
+
+| Destination | Mask | Next Hop | Purpose |
+|-------------|------|----------|---------|
+| `0.0.0.0` | `0.0.0.0` | `192.168.1.254` | Default route to internet |
+| `10.1.0.0` | `255.255.0.0` | `192.168.1.1` | Route to headquarters |
+
+**Generated commands:**
+
+```cisco
+ip routing
+ip route 0.0.0.0 0.0.0.0 192.168.1.254
+ip route 10.1.0.0 255.255.0.0 192.168.1.1
+```
+
+### QoS for Voice VLANs (Tab ⑤)
+
+Prioritize voice traffic with DSCP-based QoS:
+
+```cisco
+class-map match-all VOICE
+ match dscp ef
+ exit
+
+policy-map QOS_POLICY
+ class VOICE
+  priority 512
+  exit
+ exit
+
+interface range GigabitEthernet0/1-3
+ service-policy input QOS_POLICY
+ exit
+```
+
+**DSCP values:**
+- `ef` (46): Voice traffic (highest priority)
+- `af41` (34): Video conferencing
+- `cs3` (24): Call signaling
+
+---
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="SSH connection fails">
+    **Symptoms:** "✘ Error: Authentication failed" or "Connection timeout"
+
+    **Solutions:**
+    1. Verify management IP is reachable: `ping 192.168.1.10`
+    2. Check SSH is enabled on switch:
+       ```cisco
+       show ip ssh
+       show line vty 0 4
+       ```
+    3. Confirm credentials in Tab ① match switch configuration
+    4. Ensure crypto key is generated:
+       ```cisco
+       crypto key generate rsa modulus 2048
+       ```
+  </Accordion>
+
+  <Accordion title="DHCP pool not working (Layer 3)">
+    **Symptoms:** Clients don't receive IP addresses
+
+    **Solutions:**
+    1. Verify DHCP service is enabled:
+       ```cisco
+       show running-config | include service dhcp
+       ```
+    2. Check pool bindings:
+       ```cisco
+       show ip dhcp binding
+       show ip dhcp pool
+       ```
+    3. Ensure SVI has correct IP:
+       ```cisco
+       show ip interface brief | include Vlan10
+       ```
+    4. Verify gateway is excluded from pool:
+       ```cisco
+       show running-config | include excluded-address
+       ```
+  </Accordion>
+
+  <Accordion title="'% Invalid input detected' errors">
+    **Symptoms:** Command errors during deployment
+
+    **Common causes:**
+    - **Layer 2 switch receiving L3 commands**: The tool auto-detects this, but manual edits may override
+    - **Unsupported IOS version**: Ensure you're running IOS 15.2
+    - **Uplink interface mismatch**: Verify `UPLINK_IFACE` in `constants.py` matches your switch (default: `GigabitEthernet0/0`)
+
+    **Diagnostic:**
+    ```cisco
+    show version | include Software
+    show ip interface brief
+    ```
+  </Accordion>
+
+  <Accordion title="Configuration not saved after reboot">
+    **Symptoms:** Changes disappear after switch reload
+
+    **Solution:** The tool automatically runs `copy running-config startup-config` during deployment. If this fails:
+
+    ```cisco
+    copy running-config startup-config
+    ```
+
+    Check flash space:
+    ```cisco
+    show flash:
+    ```
+  </Accordion>
+
+  <Accordion title="VLAN 1 warnings during cleanup">
+    **Symptoms:** "Cannot delete VLAN 1" messages in log
+
+    **Expected behavior:** VLAN 1 is the native VLAN and is **never deleted** by the tool. This is a protective measure—the warning is informational only.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Advanced Routing" icon="route" href="/guides/routing">
+    Configure OSPF dynamic routing and inter-branch connectivity
+  </Card>
+  <Card title="QoS Deep Dive" icon="gauge-high" href="/guides/qos">
+    Implement traffic shaping, policing, and DSCP remarking with MQC
+  </Card>
+  <Card title="GRE over IPsec" icon="shield-halved" href="/guides/gre-ipsec">
+    Secure site-to-site tunnels with IKEv1 and ESP-AES-256 encryption
+  </Card>
+  <Card title="Backup Strategies" icon="cloud-arrow-up" href="/guides/backup">
+    Automate configuration backups to AWS S3 with versioning
+  </Card>
+</CardGroup>
+
+---
+
+## Quick Reference
+
+### Essential Show Commands
+
+```cisco
+show vlan brief                      # VLAN status and ports
+show ip dhcp pool                    # DHCP pool configurations
+show ip dhcp binding                 # Active DHCP leases
+show ip interface brief              # Interface IPs and status
+show interfaces status               # Port speed/duplex/VLAN
+show running-config                  # Full active configuration
+show startup-config                  # Saved configuration
+show ip route                        # Routing table (L3 only)
+show ip ospf neighbor                # OSPF adjacencies
+show policy-map interface <iface>    # QoS statistics
+```
+
+### Configuration File Locations
+
+| File | Purpose |
+|------|---------|
+| `constants.py` | Global settings (UPLINK_IFACE, DSCP presets, colors) |
+| `core/command_builder.py` | IOS command generation logic |
+| `core/connector.py` | SSH connection and L2/L3 detection |
+| `ui/tabs_sw_dhcp.py` | Branch switches and DHCP pool management |
+| `ui/tab_vlan.py` | VLAN and port assignment logic |
+| `ui/tab_security_gre.py` | Security hardening and GRE/IPsec |
+
+### Protected Elements
+
+The tool **never modifies**:
+- GigabitEthernet0/0 (management uplink)
+- SSH keys and VTY line configuration
+- Usernames and privilege levels
+- VLAN 1 (native management VLAN)
+- Pre-existing OSPF processes and routes not managed by the app
+
+---
+
+Need help? Check the [troubleshooting guide](/advanced/troubleshooting) for common issues and solutions.

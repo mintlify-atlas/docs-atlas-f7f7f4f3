@@ -1,0 +1,160 @@
+---
+title: Introduction to SECURE-BRANCH-lac
+description: A Python-based IaC tool for configuring Cisco IOSvL2 switches at scale across N branches
+---
+
+<img
+  className="block dark:hidden"
+  src="/images/hero-light.svg"
+  alt="Hero Light"
+/>
+<img
+  className="hidden dark:block"
+  src="/images/hero-dark.svg"
+  alt="Hero Dark"
+/>
+
+## What is SECURE-BRANCH-lac?
+
+SECURE-BRANCH-lac is a powerful GUI-based Infrastructure as Code (IaC) tool designed to configure Cisco IOSvL2 switches across multiple branches simultaneously. Built with Python and Tkinter, it provides a streamlined interface for managing complex network configurations including VLANs, DHCP, routing, QoS, security, and encrypted GRE tunnels.
+
+<Note>
+  **Target Firmware:** `vios_l2-ADVENTERPRISEK9-M`, IOS Experimental 15.2(20200924:215240)
+</Note>
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="Multi-Branch Deployment" icon="network-wired">
+    Configure multiple switches across N branches simultaneously with centralized management and real-time SSH execution logs
+  </Card>
+  <Card title="Comprehensive Networking" icon="router">
+    Full support for VLANs, DHCP pools, static routing, OSPF, trunk/access ports, and inter-VLAN routing with automatic L2/L3 detection
+  </Card>
+  <Card title="Advanced QoS" icon="gauge-high">
+    Modular QoS CLI (MQC) with class-maps, policy-maps, DSCP marking, policing, shaping, and priority queuing for voice/video traffic
+  </Card>
+  <Card title="Security & VPN" icon="shield-halved">
+    GRE over IPsec tunnels with IKEv1 + ESP-AES-256, enable secret (MD5 type-5), login blocking, and customizable MOTD banners
+  </Card>
+  <Card title="Backup to AWS S3" icon="cloud-arrow-up">
+    Automated backup of running-config to S3 with AES256 encryption, timestamped folders, and credential verification
+  </Card>
+  <Card title="Configuration as Code" icon="file-code">
+    Export/import entire configurations as JSON files for version control, templates, and disaster recovery
+  </Card>
+</CardGroup>
+
+## Use Cases
+
+### Enterprise Branch Deployment
+Deploy standardized network configurations across dozens of retail stores, offices, or warehouses in minutes instead of hours.
+
+### Network Lab Automation
+Quickly spin up complex network topologies in GNS3, EVE-NG, or Cisco Modeling Labs with consistent configurations.
+
+### Disaster Recovery
+Maintain versioned configuration backups in S3 and rapidly restore network settings after equipment failure.
+
+### Multi-Tenant Networks
+Configure isolated VLANs with dedicated DHCP pools, QoS policies, and security settings per customer or department.
+
+## How It Works
+
+<Steps>
+  <Step title="Define Branches">
+    Add switches with IP addresses, SSH credentials, and test connectivity
+  </Step>
+  <Step title="Configure Services">
+    Set up DHCP pools, VLANs, routing (static + OSPF), QoS policies, and security settings through the GUI
+  </Step>
+  <Step title="Apply Configuration">
+    Select target branches and deploy configuration via SSH with real-time command execution logs
+  </Step>
+  <Step title="Backup & Version Control">
+    Export configurations to JSON or upload running-config to AWS S3 with automatic encryption
+  </Step>
+</Steps>
+
+## Architecture
+
+The project follows a clean separation of concerns:
+
+```
+SECURE-BRANCH-lac/
+├── app.py                   # Entry point + main orchestrator
+├── constants.py             # Colors, version, DSCP presets
+├── core/                    # Business logic (no GUI dependencies)
+│   ├── command_builder.py   # IOS command generation
+│   └── connector.py         # SSH connection, L2/L3 detection
+└── ui/                      # Tkinter GUI components
+    ├── widgets.py            # Styled widget factory
+    ├── tabs_sw_dhcp.py       # Branches & DHCP tabs
+    ├── tab_vlan.py           # VLANs and port assignment
+    ├── tab_routing.py        # Static routes + OSPF
+    ├── tab_qos.py            # QoS MQC configuration
+    ├── tab_exec_backup.py    # Execution & backup (S3)
+    └── tab_security_gre.py   # Security & GRE over IPsec
+```
+
+<Warning>
+  **Protected Interface:** `GigabitEthernet0/0` is reserved as the management uplink and is never modified by the tool to prevent loss of connectivity.
+</Warning>
+
+## Configuration Workflow
+
+| Tab | Purpose |
+|-----|--------|
+| ① **Branches** | Add switches with IP, username, passwords, and test SSH connection |
+| ② **DHCP** | Define DHCP pools (network, mask, gateway) |
+| ③ **VLANs & Ports** | Create VLANs, assign access/trunk ports, bind DHCP pools |
+| ④ **Routing** | Enable IP routing, add static routes, configure OSPF |
+| ⑤ **QoS MQC** | Build class-maps (DSCP/IP/ACL), policy-maps (police/shape/priority), service-policies |
+| ⑥ **Execution** | Select branches and apply configuration with real-time logs |
+| ⑦ **Backup** | Export/import JSON, download running-config, upload to S3 |
+| ⑧ **Security** | Set enable secret, configure login blocking, add MOTD banner |
+| ⑨ **GRE/IPsec** | Create encrypted GRE tunnels with IKEv1 + ESP-AES-256 |
+
+## What's New in v2.2
+
+### Security Enhancements
+- **Enable Secret (MD5 type-5)**: Irreversible MD5 encryption (stronger than type-7)
+- **Login Blocking**: Automatic lockout after N failed attempts with configurable thresholds
+- **MOTD Banners**: Legal notices displayed before SSH/console login
+
+### GRE over IPsec
+Create encrypted point-to-point tunnels that support multicast/broadcast traffic (essential for OSPF/EIGRP). Compatible with IOSvL2 15.2 (DH group 2 maximum).
+
+### AWS S3 Backup
+- Automated uploads with AES256 server-side encryption
+- Timestamped folder structure: `<prefix>/<branch>/<YYYY-MM-DD_HH-MM-SS>.txt`
+- Credential verification without cost (`head_bucket` API)
+- Credentials never saved to disk or exported in JSON
+
+## Safety Protections
+
+<CardGroup cols={2}>
+  <Card title="Management Protection" icon="lock">
+    `GigabitEthernet0/0` uplink is never modified to preserve SSH access
+  </Card>
+  <Card title="L2/L3 Detection" icon="magnifying-glass">
+    Automatic detection prevents applying Layer 3 commands to Layer 2 switches
+  </Card>
+  <Card title="Selective Cleanup" icon="broom">
+    Only removes configurations created by the tool; preserves existing routes and OSPF
+  </Card>
+  <Card title="Session Safety" icon="user-shield">
+    Enable secret applied at the end of deployment to avoid closing active SSH sessions
+  </Card>
+</CardGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Set up Python environment and install dependencies
+  </Card>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Deploy your first configuration in under 5 minutes
+  </Card>
+</CardGroup>

@@ -1,0 +1,344 @@
+---
+title: 'Command Builder'
+description: 'IOS command generation engine for VLANs, DHCP, routing, QoS, and security'
+---
+
+The `command_builder` module converts GUI configuration into IOS command lists ready for deployment to switches. It handles Layer 2/3 detection, VLAN setup, DHCP pools, routing protocols, QoS policies, and security hardening.
+
+## Core Functions
+
+### expand_ports
+
+Normalizes interface names to the full format expected by IOS 15.x.
+
+```python
+def expand_ports(ports_str: str) -> str
+```
+
+<ParamField path="ports_str" type="str" required>
+  Interface notation in short or long form. Supports ranges and comma-separated lists.
+  
+  Examples:
+  - `"Gi0/1-3"` (range)
+  - `"Gi0/1,Gi0/3"` (multiple)
+  - `"Fa0/2"` (FastEthernet)
+</ParamField>
+
+<ResponseField name="return" type="str">
+  Normalized interface string with full names:
+  - `"GigabitEthernet0/1-3"`
+  - `"GigabitEthernet0/1, GigabitEthernet0/3"`
+  - `"FastEthernet0/2"`
+</ResponseField>
+
+**Why normalize?**  
+IOS 15.x `interface range` commands require full interface names. Short forms like `Gi` can cause errors depending on firmware version.
+
+**Example**
+
+```python
+from core.command_builder import expand_ports
+
+# Single range
+expanded = expand_ports("Gi0/1-3")
+print(expanded)  # "GigabitEthernet0/1-3"
+
+# Multiple interfaces
+expanded = expand_ports("Gi0/1,Gi0/5,Fa0/2")
+print(expanded)  # "GigabitEthernet0/1, GigabitEthernet0/5, FastEthernet0/2"
+```
+
+---
+
+### build_commands
+
+Generates the complete IOS command list for switch configuration.
+
+```python
+def build_commands(
+    is_l3: bool,
+    chk_intervlan: bool,
+    dhcp_pools: list,
+    vlans_data: list,
+    static_routes: list,
+    chk_ospf: bool,
+    ospf_pid: str,
+    ospf_networks: list,
+    qos_classes: list,
+    pol_entries: list,
+    pol_name: str,
+    service_policies: list,
+    enable_pw: str = "",
+    login_attempts: str = "",
+    login_window: str = "",
+    login_block_for: str = "",
+    banner_text: str = "",
+    gre_tunnels: list = None,
+    log_fn = None,
+) -> list
+```
+
+#### Parameters
+
+<ParamField path="is_l3" type="bool" required>
+  Whether the switch has `ip routing` enabled (auto-detected by `connector.detect_l3`).
+</ParamField>
+
+<ParamField path="chk_intervlan" type="bool" required>
+  User enabled inter-VLAN routing in the UI.
+</ParamField>
+
+<ParamField path="dhcp_pools" type="list" required>
+  List of DHCP pool dictionaries. Each dict contains:
+  - `name` (str): Pool identifier
+  - `net` (str): Network address
+  - `mask` (str): Subnet mask
+  - `gw` (str): Default gateway IP
+</ParamField>
+
+<ParamField path="vlans_data" type="list" required>
+  List of VLAN configuration dictionaries. Each dict contains:
+  - `id` (str): VLAN ID
+  - `name` (str): VLAN name
+  - `ports` (str): Port assignment (e.g., "Gi0/1-3")
+  - `assign_ports` (bool): Whether to assign ports
+  - `port_mode` (str): "access" or "trunk"
+  - `block_social` (bool): Block Facebook/Twitter
+  - `custom_acl` (str): Custom ACL rules (one per line)
+  - `dhcp_idx` (int or None): Index into dhcp_pools
+</ParamField>
+
+<ParamField path="static_routes" type="list" required>
+  Static route entries. Each dict contains:
+  - `dest` (str): Destination network
+  - `mask` (str): Network mask
+  - `nexthop` (str): Next-hop IP
+</ParamField>
+
+<ParamField path="chk_ospf" type="bool" required>
+  Enable OSPF routing protocol.
+</ParamField>
+
+<ParamField path="ospf_pid" type="str" required>
+  OSPF process ID (e.g., "1").
+</ParamField>
+
+<ParamField path="ospf_networks" type="list" required>
+  OSPF network statements. Each dict contains:
+  - `network` (str): Network address
+  - `wildcard` (str): Wildcard mask
+  - `area` (str): OSPF area ID
+</ParamField>
+
+<ParamField path="qos_classes" type="list" required>
+  QoS class-map definitions. Each dict contains:
+  - `name` (str): Class name
+  - `match_type` (str): Match type (e.g., "match-all")
+  - `criteria` (str): Match criteria (e.g., "dscp")
+  - `value` (str): Match value
+</ParamField>
+
+<ParamField path="pol_entries" type="list" required>
+  Policy-map entries. Each dict contains:
+  - `class` (str): Class name
+  - `action` (str): Action type ("priority", "bandwidth", "police rate", "shape average", "set dscp")
+  - `value` (str): Action value
+</ParamField>
+
+<ParamField path="pol_name" type="str" required>
+  Policy-map name.
+</ParamField>
+
+<ParamField path="service_policies" type="list" required>
+  Service-policy attachments. Each dict contains:
+  - `iface` (str): Interface name
+  - `dir` (str): Direction ("input", "output")
+  - `policy` (str): Policy-map name
+</ParamField>
+
+<ParamField path="enable_pw" type="str" default="">
+  Enable secret password (MD5 type-5). Empty to skip.
+</ParamField>
+
+<ParamField path="login_attempts" type="str" default="">
+  Maximum failed login attempts before blocking.
+</ParamField>
+
+<ParamField path="login_window" type="str" default="">
+  Time window in seconds to count login attempts.
+</ParamField>
+
+<ParamField path="login_block_for" type="str" default="">
+  Blocking duration in seconds after exceeding attempts.
+</ParamField>
+
+<ParamField path="banner_text" type="str" default="">
+  MOTD banner text. Empty to skip.
+</ParamField>
+
+<ParamField path="gre_tunnels" type="list" default="None">
+  GRE over IPsec tunnel configurations.
+</ParamField>
+
+<ParamField path="log_fn" type="callable" default="None">
+  Optional logging function. Signature: `log_fn(str)`.
+</ParamField>
+
+<ResponseField name="return" type="list">
+  List of IOS commands in correct execution order.
+</ResponseField>
+
+**Command Generation Order**
+
+1. `ip routing` and `service dhcp` (L3 only)
+2. DHCP pools with excluded addresses (L3 only)
+3. VLAN creation
+4. Port assignment (access/trunk)
+5. Security ACLs
+6. SVIs with IP addresses (L3 only)
+7. Static routes
+8. OSPF configuration
+9. QoS class-maps and policy-maps
+10. Service-policy attachments
+11. Security commands (enable secret, login blocking, banner)
+12. GRE/IPsec tunnels
+
+**Example**
+
+```python
+from core.command_builder import build_commands
+
+# Define VLANs
+vlans = [
+    {
+        "id": "10",
+        "name": "Sales",
+        "ports": "Gi0/1-5",
+        "assign_ports": True,
+        "port_mode": "access",
+        "block_social": True,
+        "custom_acl": "",
+        "dhcp_idx": 0,
+    },
+    {
+        "id": "20",
+        "name": "Engineering",
+        "ports": "Gi0/6-10",
+        "assign_ports": True,
+        "port_mode": "access",
+        "block_social": False,
+        "custom_acl": "deny tcp any host 192.168.1.100 eq 22",
+        "dhcp_idx": 1,
+    },
+]
+
+# Define DHCP pools
+dhcp_pools = [
+    {"name": "SALES_POOL", "net": "10.10.10.0", "mask": "255.255.255.0", "gw": "10.10.10.1"},
+    {"name": "ENG_POOL", "net": "10.10.20.0", "mask": "255.255.255.0", "gw": "10.10.20.1"},
+]
+
+# Generate commands
+commands = build_commands(
+    is_l3=True,
+    chk_intervlan=True,
+    dhcp_pools=dhcp_pools,
+    vlans_data=vlans,
+    static_routes=[{"dest": "0.0.0.0", "mask": "0.0.0.0", "nexthop": "192.168.1.254"}],
+    chk_ospf=True,
+    ospf_pid="1",
+    ospf_networks=[{"network": "10.10.0.0", "wildcard": "0.0.255.255", "area": "0"}],
+    qos_classes=[],
+    pol_entries=[],
+    pol_name="",
+    service_policies=[],
+    enable_pw="MySecretPass",
+    banner_text="Unauthorized access prohibited",
+)
+
+for cmd in commands:
+    print(cmd)
+```
+
+---
+
+### build_cleanup_commands
+
+Generates cleanup commands to remove previous application configurations.
+
+```python
+def build_cleanup_commands(
+    nc,
+    static_routes: list,
+    ospf_networks: list,
+    log_fn = None
+) -> list
+```
+
+<ParamField path="nc" type="NetmikoConnection" required>
+  Active Netmiko connection in enable mode.
+</ParamField>
+
+<ParamField path="static_routes" type="list" required>
+  Routes configured by this application (to identify what to remove).
+</ParamField>
+
+<ParamField path="ospf_networks" type="list" required>
+  OSPF networks configured by this application.
+</ParamField>
+
+<ParamField path="log_fn" type="callable" default="None">
+  Optional logging function.
+</ParamField>
+
+<ResponseField name="return" type="list">
+  List of `no ...` commands to clean up previous configuration.
+</ResponseField>
+
+**Protected Resources**
+
+The cleanup function **never** removes:
+- SSH configuration and crypto keys
+- User accounts and VTY lines
+- Uplink interface (`UPLINK_IFACE` from constants)
+- VLAN 1 (native management VLAN)
+- Pre-existing static routes not managed by the app
+- Pre-existing OSPF networks not managed by the app
+
+**Example**
+
+```python
+from netmiko import ConnectHandler
+from core.command_builder import build_cleanup_commands
+
+device = {
+    'device_type': 'cisco_ios',
+    'host': '192.168.1.10',
+    'username': 'admin',
+    'password': 'cisco',
+    'secret': 'cisco',
+}
+
+nc = ConnectHandler(**device)
+nc.enable()
+
+cleanup_cmds = build_cleanup_commands(
+    nc,
+    static_routes=[{"dest": "10.20.0.0", "mask": "255.255.0.0", "nexthop": "192.168.1.1"}],
+    ospf_networks=[{"network": "10.10.0.0", "wildcard": "0.0.255.255", "area": "0"}],
+    log_fn=print,
+)
+
+for cmd in cleanup_cmds:
+    print(cmd)
+
+nc.disconnect()
+```
+
+## Constants
+
+Imported from `constants.py`:
+
+<ResponseField name="UPLINK_IFACE" type="str">
+  Protected uplink interface name (default: `"GigabitEthernet0/0"`). Never modified by the application.
+</ResponseField>

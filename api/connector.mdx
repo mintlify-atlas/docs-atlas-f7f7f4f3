@@ -1,0 +1,354 @@
+---
+title: 'Connector'
+description: 'SSH connection manager and command executor for Cisco switches'
+---
+
+The `connector` module encapsulates all Netmiko-based SSH operations for Cisco IOS switches. It handles connection management, Layer 2/3 detection, command execution with error handling, and configuration backup.
+
+## Core Functions
+
+### make_device_params
+
+Constructs the Netmiko connection parameter dictionary.
+
+```python
+def make_device_params(sw: dict) -> dict
+```
+
+<ParamField path="sw" type="dict" required>
+  Switch credentials dictionary containing:
+  - `ip` (str): Switch management IP
+  - `user` (str): SSH username
+  - `pass` (str): SSH password
+  - `secret` (str): Enable mode password
+</ParamField>
+
+<ResponseField name="return" type="dict">
+  Netmiko `ConnectHandler` parameters with optimized settings:
+  - `device_type`: "cisco_ios"
+  - `global_delay_factor`: 2
+  - `read_timeout_override`: 60
+  - `fast_cli`: True
+</ResponseField>
+
+**Example**
+
+```python
+from core.connector import make_device_params
+from netmiko import ConnectHandler
+
+sw = {
+    "ip": "192.168.1.10",
+    "user": "admin",
+    "pass": "cisco",
+    "secret": "cisco",
+}
+
+params = make_device_params(sw)
+connection = ConnectHandler(**params)
+```
+
+---
+
+### detect_l3
+
+Detects if a switch has `ip routing` enabled (Layer 3 capability).
+
+```python
+def detect_l3(nc) -> bool
+```
+
+<ParamField path="nc" type="NetmikoConnection" required>
+  Active Netmiko connection in enable mode.
+</ParamField>
+
+<ResponseField name="return" type="bool">
+  - `True`: Switch is Layer 3 (ip routing active)
+  - `False`: Switch is Layer 2 (no routing)
+</ResponseField>
+
+**Detection Strategy**
+
+Executes `show ip route connected` and searches for lines starting with `C` (directly connected routes). If found, the switch is routing.
+
+**Example**
+
+```python
+from netmiko import ConnectHandler
+from core.connector import make_device_params, detect_l3
+
+sw = {"ip": "192.168.1.10", "user": "admin", "pass": "cisco", "secret": "cisco"}
+nc = ConnectHandler(**make_device_params(sw))
+nc.enable()
+
+is_layer3 = detect_l3(nc)
+print(f"Switch is Layer {'3' if is_layer3 else '2'}")
+
+nc.disconnect()
+```
+
+---
+
+### send_cmd_by_cmd
+
+Sends IOS commands individually with adaptive delays and error handling.
+
+```python
+def send_cmd_by_cmd(nc, commands: list, log_fn=None)
+```
+
+<ParamField path="nc" type="NetmikoConnection" required>
+  Active Netmiko connection (in config or enable mode).
+</ParamField>
+
+<ParamField path="commands" type="list" required>
+  List of IOS command strings to execute sequentially.
+</ParamField>
+
+<ParamField path="log_fn" type="callable" default="None">
+  Optional logging function with signature `log_fn(str)`.
+</ParamField>
+
+**Why Command-by-Command?**
+
+Some IOS commands (OSPF, static routes) trigger routing table recalculation and need extra time to process. This function:
+
+- Detects "slow" commands (ospf, network, router, ip route)
+- Applies adaptive delays (6s for slow, 2s for fast)
+- Extends read timeouts (120s for slow, 60s for fast)
+- Handles per-command errors without aborting the sequence
+- Adds inter-command sleep to prevent buffer overrun
+
+**Example**
+
+```python
+from netmiko import ConnectHandler
+from core.connector import make_device_params, send_cmd_by_cmd
+
+sw = {"ip": "192.168.1.10", "user": "admin", "pass": "cisco", "secret": "cisco"}
+nc = ConnectHandler(**make_device_params(sw))
+nc.enable()
+nc.config_mode()
+
+commands = [
+    "vlan 10",
+    "name Engineering",
+    "exit",
+    "interface vlan 10",
+    "ip address 10.10.10.1 255.255.255.0",
+    "no shutdown",
+    "exit",
+]
+
+send_cmd_by_cmd(nc, commands, log_fn=print)
+
+nc.exit_config_mode()
+nc.disconnect()
+```
+
+---
+
+### run_on_switch
+
+Connects to a switch and applies the complete configuration.
+
+```python
+def run_on_switch(
+    sw: dict,
+    config_params: dict,
+    do_clean: bool = False,
+    log_fn = None
+) -> bool
+```
+
+<ParamField path="sw" type="dict" required>
+  Switch credentials and metadata:
+  - `name` (str): Switch identifier (e.g., "SW-Branch-A")
+  - `ip` (str): Management IP
+  - `user` (str): SSH username
+  - `pass` (str): SSH password
+  - `secret` (str): Enable password
+</ParamField>
+
+<ParamField path="config_params" type="dict" required>
+  Configuration parameters dictionary containing all arguments for `build_commands()`:
+  - `chk_intervlan` (bool)
+  - `dhcp_pools` (list)
+  - `vlans_data` (list)
+  - `static_routes` (list)
+  - `chk_ospf` (bool)
+  - `ospf_pid` (str)
+  - `ospf_networks` (list)
+  - `qos_classes` (list)
+  - `pol_entries` (list)
+  - `pol_name` (str)
+  - `service_policies` (list)
+  - Security parameters (enable_pw, login_attempts, etc.)
+  - `gre_tunnels` (list, optional)
+</ParamField>
+
+<ParamField path="do_clean" type="bool" default="False">
+  If `True`, removes previous application configuration before applying new config.
+</ParamField>
+
+<ParamField path="log_fn" type="callable" default="None">
+  Optional logging function.
+</ParamField>
+
+<ResponseField name="return" type="bool">
+  - `True`: Configuration applied and saved successfully
+  - `False`: Error occurred (authentication, timeout, or execution error)
+</ResponseField>
+
+**Execution Flow**
+
+1. Connect via SSH and enter enable mode
+2. Detect Layer 2 vs Layer 3
+3. Optional: Clean previous configuration
+4. Generate commands via `build_commands(is_l3, **config_params)`
+5. Send commands individually with `send_cmd_by_cmd()`
+6. Save configuration (`write memory`)
+7. Disconnect
+
+**Example**
+
+```python
+from core.connector import run_on_switch
+
+sw = {
+    "name": "SW-Branch-A",
+    "ip": "192.168.1.10",
+    "user": "admin",
+    "pass": "cisco",
+    "secret": "cisco",
+}
+
+config = {
+    "chk_intervlan": True,
+    "dhcp_pools": [
+        {"name": "VLAN10_POOL", "net": "10.10.10.0", "mask": "255.255.255.0", "gw": "10.10.10.1"},
+    ],
+    "vlans_data": [
+        {
+            "id": "10",
+            "name": "Engineering",
+            "ports": "Gi0/1-5",
+            "assign_ports": True,
+            "port_mode": "access",
+            "block_social": False,
+            "custom_acl": "",
+            "dhcp_idx": 0,
+        },
+    ],
+    "static_routes": [{"dest": "0.0.0.0", "mask": "0.0.0.0", "nexthop": "192.168.1.254"}],
+    "chk_ospf": False,
+    "ospf_pid": "",
+    "ospf_networks": [],
+    "qos_classes": [],
+    "pol_entries": [],
+    "pol_name": "",
+    "service_policies": [],
+    "enable_pw": "",
+    "login_attempts": "",
+    "login_window": "",
+    "login_block_for": "",
+    "banner_text": "",
+    "gre_tunnels": None,
+}
+
+success = run_on_switch(sw, config, do_clean=True, log_fn=print)
+
+if success:
+    print("Configuration applied successfully")
+else:
+    print("Configuration failed")
+```
+
+---
+
+### fetch_running_config
+
+Downloads the current running-config from a switch.
+
+```python
+def fetch_running_config(sw: dict) -> str
+```
+
+<ParamField path="sw" type="dict" required>
+  Switch credentials dictionary (same format as `make_device_params`).
+</ParamField>
+
+<ResponseField name="return" type="str">
+  Complete running-config output from `show running-config`.
+</ResponseField>
+
+<ResponseField name="raises" type="Exception">
+  Raised on connection or authentication failure.
+</ResponseField>
+
+**Example**
+
+```python
+from core.connector import fetch_running_config
+
+sw = {"ip": "192.168.1.10", "user": "admin", "pass": "cisco", "secret": "cisco"}
+
+try:
+    config = fetch_running_config(sw)
+    with open("backup.txt", "w") as f:
+        f.write(config)
+    print("Backup saved to backup.txt")
+except Exception as e:
+    print(f"Backup failed: {e}")
+```
+
+---
+
+### test_connection
+
+Tests SSH connectivity and retrieves switch metadata.
+
+```python
+def test_connection(sw: dict) -> dict
+```
+
+<ParamField path="sw" type="dict" required>
+  Switch credentials dictionary.
+</ParamField>
+
+<ResponseField name="return" type="dict">
+  Dictionary containing:
+  - `hostname` (str): Switch hostname from prompt
+  - `is_l3` (bool): Layer 3 capability
+  - `ver_out` (str): IOS version string (first 50 chars of `show version | include IOS`)
+</ResponseField>
+
+<ResponseField name="raises" type="Exception">
+  Raised on connection or authentication failure.
+</ResponseField>
+
+**Example**
+
+```python
+from core.connector import test_connection
+
+sw = {"ip": "192.168.1.10", "user": "admin", "pass": "cisco", "secret": "cisco"}
+
+try:
+    info = test_connection(sw)
+    print(f"Hostname: {info['hostname']}")
+    print(f"Layer: {'3' if info['is_l3'] else '2'}")
+    print(f"IOS Version: {info['ver_out']}")
+except Exception as e:
+    print(f"Connection test failed: {e}")
+```
+
+## Exception Handling
+
+The connector module handles these Netmiko exceptions:
+
+- **`NetmikoAuthenticationException`**: Invalid credentials
+- **`NetmikoTimeoutException`**: Switch unreachable or not responding
+- **Generic `Exception`**: Command execution errors, socket closures
+
+All functions that raise exceptions include full traceback logging when `log_fn` is provided.

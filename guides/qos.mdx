@@ -1,0 +1,356 @@
+---
+title: QoS MQC (Modular QoS CLI)
+description: Implement advanced Quality of Service using class-maps, policy-maps, and service-policies
+---
+
+The **QoS MQC** tab (Tab ⑤) implements Cisco's Modular QoS CLI, a three-step framework for traffic classification and bandwidth management.
+
+## MQC Workflow
+
+QoS configuration follows the IOS 15.x MQC model:
+
+<Steps>
+  <Step title="class-map — Classify Traffic">
+    Define **what** traffic to match using DSCP, IP addresses, or ACLs.
+
+    ```cisco
+    class-map match-any VOICE
+     match dscp ef
+    exit
+    ```
+  </Step>
+
+  <Step title="policy-map — Define Actions">
+    Specify **how** to treat matched traffic: priority, police, shape, bandwidth, or DSCP remarking.
+
+    ```cisco
+    policy-map POLITICA_QOS
+     class VOICE
+      priority 1000000
+     exit
+    exit
+    ```
+  </Step>
+
+  <Step title="service-policy — Apply to Interface">
+    Attach the policy to a physical interface in the **input** or **output** direction.
+
+    ```cisco
+    interface GigabitEthernet0/1
+     service-policy output POLITICA_QOS
+    exit
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+The uplink interface (`GigabitEthernet0/0`) is **protected** and cannot be selected for service-policy application. Use access ports instead.
+</Warning>
+
+## DSCP Presets
+
+The tool provides quick presets for common DSCP values:
+
+| Preset | DSCP Value | Typical Use |
+|--------|------------|-------------|
+| **EF (46)** | `ef` | VoIP (Expedited Forwarding) |
+| **AF41 (34)** | `af41` | Video conferencing |
+| **AF31 (26)** | `af31` | Mission-critical data |
+| **AF21 (18)** | `af21` | Standard business traffic |
+| **CS3 (24)** | `cs3` | Call signaling |
+| **Default (0)** | `default` | Best-effort traffic |
+
+Click any preset button to auto-fill the **Valor** field in the class-map form.
+
+## Creating a class-map
+
+<Steps>
+  <Step title="Enter class-map details">
+    ```
+    Nombre:   VOICE
+    Tipo:     match-any
+    Criterio: dscp
+    Valor:    ef
+    ```
+
+    - **match-any**: Packet matches if ANY condition is true (OR logic)
+    - **match-all**: Packet must match ALL conditions (AND logic)
+  </Step>
+
+  <Step title="Click 'Agregar clase'">
+    The class appears in the list:
+    ```
+    class-map match-any VOICE                 match dscp ef
+    ```
+  </Step>
+</Steps>
+
+### Supported Match Criteria
+
+| Criterio | IOS Syntax | Example |
+|----------|------------|----------|
+| **dscp** | `match dscp <value>` | `match dscp ef` |
+| **ip dscp** | `match ip dscp <value>` | `match ip dscp 46` |
+| **ip precedence** | `match ip precedence <0-7>` | `match ip precedence 5` |
+| **access-group name** | `match access-group name <ACL>` | `match access-group name ACL_VOICE` |
+| **protocol** | `match protocol <name>` | `match protocol http` |
+
+## Creating a policy-map
+
+<Steps>
+  <Step title="Set policy name">
+    ```
+    Nombre política: POLITICA_QOS
+    ```
+
+    This name will be referenced in the service-policy.
+  </Step>
+
+  <Step title="Select a class and action">
+    ```
+    Clase:             VOICE
+    Acción:            priority
+    Valor (bps/dscp):  1000000
+    ```
+
+    Click **"Agregar clase→acción"** to add the entry.
+  </Step>
+
+  <Step title="Repeat for multiple classes">
+    Add additional class-to-action mappings:
+
+    ```
+    class VIDEO      →  bandwidth 2000000
+    class DATA       →  police rate 5000000
+    class class-default → set dscp default
+    ```
+  </Step>
+</Steps>
+
+### Available Actions
+
+<Accordion title="priority <bps>">
+  Guarantees strict priority (low-latency queue) for the specified bandwidth.
+
+  ```cisco
+  policy-map POLITICA_QOS
+   class VOICE
+    priority 1000000  ! 1 Mbps
+   exit
+  ```
+
+  **Use case**: VoIP, video conferencing
+
+  <Warning>
+  The total priority bandwidth across all classes cannot exceed the interface capacity.
+  </Warning>
+</Accordion>
+
+<Accordion title="bandwidth <bps>">
+  Guarantees minimum bandwidth but allows bursting above the limit if capacity is available.
+
+  ```cisco
+  policy-map POLITICA_QOS
+   class DATA
+    bandwidth 5000000  ! 5 Mbps minimum
+   exit
+  ```
+
+  **Use case**: Business-critical applications that need guaranteed throughput
+</Accordion>
+
+<Accordion title="police rate <bps>">
+  Limits traffic to a maximum rate. Excess packets are **dropped**.
+
+  ```cisco
+  policy-map POLITICA_QOS
+   class GUEST
+    police rate 2000000 bps
+   exit
+  ```
+
+  **Use case**: Rate-limiting guest Wi-Fi or low-priority traffic
+</Accordion>
+
+<Accordion title="shape average <bps>">
+  Smooths traffic to an average rate by **buffering** excess packets (adds delay).
+
+  ```cisco
+  policy-map POLITICA_QOS
+   class BULK
+    shape average 10000000  ! 10 Mbps
+   exit
+  ```
+
+  **Use case**: Preventing bursts on WAN links, smoothing traffic to ISP limits
+</Accordion>
+
+<Accordion title="set dscp <value>">
+  Re-marks the DSCP value in the IP header.
+
+  ```cisco
+  policy-map POLITICA_QOS
+   class UNTAGGED
+    set dscp af21
+   exit
+  ```
+
+  **Use case**: Remarking untrusted traffic, normalizing DSCP values at network edge
+</Accordion>
+
+## Applying service-policy to Interface
+
+<Steps>
+  <Step title="Enter interface and direction">
+    ```
+    Interfaz:   GigabitEthernet0/1
+    Dirección:  output
+    ```
+
+    - **input**: Applies policy to incoming traffic (before switching decision)
+    - **output**: Applies policy to outgoing traffic (after switching decision)
+    - **both**: Creates two service-policies (input + output)
+  </Step>
+
+  <Step title="Click 'Agregar aplicación'">
+    The service-policy appears in the list:
+    ```
+    GigabitEthernet0/1          service-policy output   POLITICA_QOS
+    ```
+  </Step>
+</Steps>
+
+### Uplink Protection
+
+The tool validates that you're not applying QoS to the uplink:
+
+```python
+# From ui/tab_qos.py:243
+if UPLINK_IFACE.lower() in iface.lower():
+    messagebox.showwarning("Uplink protegido",
+        f"No apliques QoS directamente en {UPLINK_IFACE}.\n"
+        "Usa una interfaz de acceso.")
+    return
+```
+
+<Info>
+**Why not apply QoS to Gi0/0?**
+
+The uplink is the management interface used for SSH. Applying QoS policies can:
+- Disrupt the active SSH session during deployment
+- Interfere with management traffic
+- Cause unintended bandwidth limitations
+
+Apply QoS to **access ports** (Gi0/1, Gi0/2, etc.) instead.
+</Info>
+
+## Complete QoS Example
+
+### Scenario: Voice + Video + Data
+
+```cisco
+! Step 1: class-maps
+class-map match-any VOICE
+ match dscp ef
+exit
+
+class-map match-any VIDEO
+ match dscp af41
+exit
+
+class-map match-any CRITICAL_DATA
+ match dscp af31
+exit
+
+! Step 2: policy-map
+policy-map WAN_QOS
+ class VOICE
+  priority 1000000  ! 1 Mbps strict priority
+ exit
+ class VIDEO
+  bandwidth 2000000  ! 2 Mbps minimum
+ exit
+ class CRITICAL_DATA
+  bandwidth 3000000  ! 3 Mbps minimum
+ exit
+ class class-default
+  set dscp default  ! Remark all other traffic to best-effort
+ exit
+exit
+
+! Step 3: service-policy
+interface GigabitEthernet0/2
+ service-policy output WAN_QOS
+exit
+```
+
+### Traffic Flow
+
+1. **VoIP packets** (DSCP EF) → Matched by `VOICE` class → 1 Mbps strict priority (low latency)
+2. **Video packets** (DSCP AF41) → Matched by `VIDEO` class → 2 Mbps guaranteed, can burst higher
+3. **Critical data** (DSCP AF31) → Matched by `CRITICAL_DATA` class → 3 Mbps guaranteed
+4. **All other traffic** → Matched by `class-default` → DSCP remarked to 0 (best-effort)
+
+## IOS Commands Generated
+
+From `core/command_builder.py:224-259`:
+
+```python
+# class-maps
+for cls in qos_classes:
+    cmds += [
+        f"class-map {cls['match_type']} {cls['name']}",
+        f"match {cls['criteria']} {cls['value']}",
+        "exit"
+    ]
+
+# policy-map
+if pol_entries and pol_name:
+    cmds.append(f"policy-map {pol_name}")
+    for pe in pol_entries:
+        cmds.append(f"class {pe['class']}")
+        a, v = pe['action'], pe['value']
+        if   a == "police rate":     cmds += [f"police rate {v} bps", "exit"]
+        elif a == "shape average":   cmds += [f"shape average {v}",   "exit"]
+        elif a == "set dscp":        cmds += [f"set dscp {v}",        "exit"]
+        else:                        cmds += [f"{a} {v}",             "exit"]
+    cmds.append("exit")
+
+# service-policy
+for sp in service_policies:
+    cmds += [
+        f"interface {sp['iface']}",
+        f"service-policy {sp['dir']} {sp['policy']}",
+        "exit"
+    ]
+```
+
+## Removing QoS Configuration
+
+Select an entry from the list and click **"✕ Eliminar"**.
+
+During cleanup ("Limpiar antes de aplicar"), the tool removes:
+
+```python
+# From core/command_builder.py:328-337
+# Remove service-policies from interfaces
+for iface, body in re.findall(r'^interface (\S+)\n((?:[ \t].+\n)*)', raw, re.MULTILINE):
+    if 'service-policy' in body:
+        for d, pm in re.findall(r'service-policy (\S+) (\S+)', body):
+            cleanup += [f"interface {iface}", f"no service-policy {d} {pm}", "exit"]
+
+# Remove policy-maps
+for pm in re.findall(r'^policy-map (\S+)', raw, re.MULTILINE):
+    cleanup.append(f"no policy-map {pm}")
+
+# Remove class-maps
+for cm in re.findall(r'^class-map \S+ (\S+)', raw, re.MULTILINE):
+    cleanup.append(f"no class-map {cm}")
+```
+
+## Source Code Reference
+
+- **UI**: `ui/tab_qos.py` (lines 24-261)
+- **DSCP presets**: `constants.py:DSCP_PRESETS`
+- **Command generation**: `core/command_builder.py:224-259`
+- **Cleanup logic**: `core/command_builder.py:328-337`

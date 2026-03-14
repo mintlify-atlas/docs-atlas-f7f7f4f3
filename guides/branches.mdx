@@ -1,0 +1,134 @@
+---
+title: Managing Branches (Switches)
+description: Add, configure, and test connections to multiple IOSvL2 switches across branch offices
+---
+
+The **Branches** tab (Tab ①) is where you register each IOSvL2 switch that you want to configure. Each branch represents one physical or virtual switch that will receive the same DHCP, VLAN, QoS, and routing configuration defined in the subsequent tabs.
+
+## Connection Policy
+
+The tool enforces strict safety policies to protect production networks:
+
+<Check>**GigabitEthernet0/0 is protected** — The uplink/management interface is never modified</Check>
+<Check>**SSH credentials are never altered** — Users, VTY lines, and crypto keys remain untouched</Check>
+<Check>**Automatic Layer 2/3 detection** — The tool detects if `ip routing` is enabled and adjusts configuration accordingly</Check>
+<Check>**Unified configuration** — The same DHCP/VLAN/QoS config is applied to all selected branches</Check>
+
+## Adding a Branch
+
+<Steps>
+  <Step title="Fill in branch details">
+    Navigate to the **Sucursales** (Branches) tab and enter:
+
+    | Field | Description | Example |
+    |-------|-------------|----------|
+    | **Nombre/ID** | Branch identifier (alphanumeric) | `SW-CDMX` |
+    | **IP de gestión** | Management IP address for SSH | `192.168.1.10` |
+    | **Usuario SSH** | Username for authentication | `admin` |
+    | **Contraseña** | SSH password (hidden with asterisks) | `cisco123` |
+    | **Enable Secret** | Privileged EXEC mode password | `enable123` |
+  </Step>
+
+  <Step title="Click 'Agregar sucursal'">
+    The branch will appear in the list below with format:
+
+    ```
+    [0]  SW-CDMX            192.168.1.10        user:admin
+    ```
+
+    The form fields clear automatically (except Username) so you can quickly add multiple branches.
+  </Step>
+
+  <Step title="Test the connection">
+    Select the branch from the list and click **"Probar conexión"** to verify SSH connectivity.
+
+    The tool will:
+    - Establish an SSH session using Netmiko
+    - Detect the switch hostname
+    - Check if `ip routing` is active (Layer 3 detection)
+    - Display firmware version
+
+    Example output:
+    ```
+    ✔  'SW-CDMX-01'  |  Layer 3 ✔ (ip routing activo)  |  IOS 15.2(20200924:215240)
+    ```
+  </Step>
+</Steps>
+
+## Layer 2 vs Layer 3 Detection
+
+The tool automatically adapts configuration based on switch capabilities:
+
+### Layer 3 Switch (ip routing enabled)
+
+When the tool detects `ip routing` in the running configuration:
+
+- **DHCP pools** are created on the switch itself
+- **SVIs** (Switch Virtual Interfaces) receive IP addresses from the DHCP gateway
+- **Inter-VLAN routing** is enabled
+- **OSPF** can be configured to advertise subnets to upstream routers
+
+### Layer 2 Switch (no ip routing)
+
+When `ip routing` is not detected:
+
+- **DHCP pools** are skipped (DHCP must be on the router R1)
+- **SVIs** are created without IP addresses
+- **VLANs** are configured as pure Layer 2 segments
+- **Router-on-a-stick** architecture is assumed (R1 handles inter-VLAN routing)
+
+<Info>
+The detection happens during "Probar conexión" and is displayed in the status label:
+```
+Capa detectada: Layer 2 (sin ip routing)
+```
+</Info>
+
+## Selecting Branches for Deployment
+
+When you're ready to apply configuration:
+
+1. **Ctrl+Click** in the branch list to select multiple switches
+2. All selected branches will receive the same configuration
+3. Navigate to Tab ⑥ (Ejecución) and click **"APLICAR A SUCURSALES SELECCIONADAS"**
+
+<Warning>
+Branches are added to an in-memory list. If you close the application without exporting to JSON (Tab ⑦), you will need to re-enter all branch credentials.
+
+Passwords and secrets are **never saved** to JSON exports for security reasons.
+</Warning>
+
+## Removing a Branch
+
+Select a branch from the list and click **"✕ Eliminar seleccionada"**. This only removes it from the in-memory list — no commands are sent to the switch.
+
+## Source Code Reference
+
+The branch management logic is implemented in:
+
+- **UI**: `ui/tabs_sw_dhcp.py` (lines 28-165)
+- **Connection handler**: `core/connector.py` (`test_connection` function)
+- **Device parameters**: `core/connector.py:make_device_params()`
+
+### Example: How Layer Detection Works
+
+From `core/connector.py`:
+
+```python
+def test_connection(sw: dict) -> dict:
+    """Test SSH connection and detect Layer 2/3."""
+    nc = ConnectHandler(**make_device_params(sw))
+    nc.enable()
+    
+    hostname = nc.find_prompt().replace('>', '').replace('#', '')
+    ver_out  = nc.send_command('show version | include IOS')
+    raw      = nc.send_command('show running-config | include ip routing')
+    
+    # If 'ip routing' appears in running-config → Layer 3
+    is_l3 = bool(re.search(r'^ip routing', raw, re.MULTILINE))
+    
+    nc.disconnect()
+    return {'hostname': hostname, 'ver_out': ver_out, 'is_l3': is_l3}
+```
+
+This detection ensures that Layer 2 switches **never** receive invalid commands like `ip dhcp pool` or `interface vlan X → ip address`.

@@ -1,0 +1,101 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "SECURE-BRANCH-lac",
+  "projectDescription": "Python-based Infrastructure as Code (IaC) solution for automating network configuration, security, and segmentation of branch offices using Cisco devices and GNS3 simulation",
+  "theme": "aspen",
+  "primaryColor": "#58a6ff",
+  "lightColor": "#3fb950",
+  "darkColor": "#f78166",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/layer2-vs-layer3",
+              "concepts/workflow"
+            ]
+          },
+          {
+            "group": "Configuration Guides",
+            "pages": [
+              "guides/branches",
+              "guides/dhcp",
+              "guides/vlans",
+              "guides/routing",
+              "guides/qos",
+              "guides/security",
+              "guides/gre-ipsec",
+              "guides/backup"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/aws-s3-backup",
+              "advanced/automation",
+              "advanced/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core Modules",
+            "pages": [
+              "api/command-builder",
+              "api/connector",
+              "api/constants"
+            ]
+          },
+          {
+            "group": "UI Components",
+            "pages": [
+              "api/application",
+              "api/widgets"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Mass configuration of Cisco IOSvL2 switches for N branch offices",
+    "DHCP pool management with automatic exclusions",
+    "VLAN creation and port assignment (access/trunk modes)",
+    "Static routing and OSPF configuration",
+    "QoS MQC (Modular QoS CLI) with class-maps, policy-maps, and service-policies",
+    "Device security with enable secret, login blocking, and banner MOTD",
+    "GRE over IPsec tunnels with IKEv1 and ESP-AES-256 encryption",
+    "AWS S3 backup with AES256 server-side encryption",
+    "Automatic Layer 2/Layer 3 detection",
+    "Protected uplink interface (GigabitEthernet0/0)"
+  ],
+  "publicApiSurface": [
+    "app.SwitchConfiguratorV2",
+    "core.command_builder.build_commands",
+    "core.command_builder.build_cleanup_commands",
+    "core.command_builder.expand_ports",
+    "core.connector.make_device_params",
+    "core.connector.detect_l3",
+    "core.connector.send_cmd_by_cmd",
+    "core.connector.run_on_switch",
+    "core.connector.fetch_running_config",
+    "core.connector.test_connection",
+    "ui.tab_security_gre.build_security_commands",
+    "ui.tab_security_gre.build_gre_ipsec_commands"
+  ]
+}
